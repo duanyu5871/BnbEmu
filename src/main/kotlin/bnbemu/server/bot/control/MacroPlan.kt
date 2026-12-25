@@ -14,6 +14,10 @@ internal class MacroPlan {
         PUSH_BOX,
         /** 主动吃火模式：当前用于炸掉龟速载具下马，并预留给 2v2 队友掩护下自杀式换命袭击。 */
         SELF_BLAST,
+        /** 踢泡模式：阶段一用于绝境无解破例踢泡求生，阶段三扩展为主动战术踢泡。 */
+        KICK_BOMB,
+        /** 坦克对准发射模式：前往站位（支持亚格半身免伤偏移）、对准炮口并发射，随后切回机动或撤离。 */
+        TANK_FIRE,
     }
 
     enum class SelfBlastReason {
@@ -50,6 +54,24 @@ internal class MacroPlan {
     var blastRescuerSlotId: Int = -1
     var allowHitOnStandCell: Boolean = false
 
+    // KICK_BOMB 模式参数（阶段一绝境破例踢泡 + 阶段三主动战术踢泡）
+    var kickStandCell: Int = -1
+    var kickTargetBombId: Int = -1
+    var kickDirIdx: Int = -1
+
+    // TANK_FIRE 模式参数（阶段二坦克转向对准、可选亚格半身安全框与发射后撤离航点）
+    var tankFireStandCell: Int = -1
+    var tankAimDirIdx: Int = -1
+    var tankEscapeDirIdx: Int = -1
+    var tankEscapeWp1: Int = -1
+    var tankEscapeWp2: Int = -1
+    var tankEscapeGoal: Int = -1
+    var tankUseSubCellRect: Boolean = false
+    var tankRectMinX: Int = 0
+    var tankRectMaxX: Int = 0
+    var tankRectMinY: Int = 0
+    var tankRectMaxY: Int = 0
+
     // 单次消费的瞬发动作（仅在重规划当帧置位，派发后立即清零，绝不在节流帧重复误发）
     var pendingPlaceBomb: Boolean = false
     var pendingUseActiveItem: Boolean = false
@@ -76,6 +98,20 @@ internal class MacroPlan {
         blastTargetSlotId = -1
         blastRescuerSlotId = -1
         allowHitOnStandCell = false
+        kickStandCell = -1
+        kickTargetBombId = -1
+        kickDirIdx = -1
+        tankFireStandCell = -1
+        tankAimDirIdx = -1
+        tankEscapeDirIdx = -1
+        tankEscapeWp1 = -1
+        tankEscapeWp2 = -1
+        tankEscapeGoal = -1
+        tankUseSubCellRect = false
+        tankRectMinX = 0
+        tankRectMaxX = 0
+        tankRectMinY = 0
+        tankRectMaxY = 0
         pendingPlaceBomb = false
         pendingUseActiveItem = false
         pendingActiveItemDirIdx = -1
@@ -174,5 +210,67 @@ internal class MacroPlan {
         this.blastRescuerSlotId = rescuerSlotId
         this.allowHitOnStandCell = allowHitOnStandCell
         isUrgentOrDanger = true
+    }
+
+    fun setKickBomb(
+        firstDir: Int,
+        firstWp: Int,
+        standCell: Int,
+        targetBombId: Int,
+        kickDirIdx: Int,
+        urgent: Boolean = true,
+    ) {
+        mode = Mode.KICK_BOMB
+        preferredFirstDir = firstDir
+        firstWaypointCell = firstWp
+        secondWaypointCell = -1
+        goalCell = standCell
+        this.kickStandCell = standCell
+        this.kickTargetBombId = targetBombId
+        this.kickDirIdx = kickDirIdx
+        this.isUrgentOrDanger = urgent
+    }
+
+    fun setTankFire(
+        firstDir: Int,
+        firstWp: Int,
+        secondWp: Int = -1,
+        standCell: Int,
+        aimDirIdx: Int,
+        escapeDirIdx: Int = -1,
+        escapeWp1: Int = -1,
+        escapeWp2: Int = -1,
+        escapeGoal: Int = standCell,
+        useSubCellRect: Boolean = false,
+        minX: Int = 0,
+        maxX: Int = 0,
+        minY: Int = 0,
+        maxY: Int = 0,
+        urgent: Boolean = true,
+    ) {
+        mode = Mode.TANK_FIRE
+        preferredFirstDir = firstDir
+        firstWaypointCell = firstWp
+        secondWaypointCell = secondWp
+        goalCell = standCell
+        this.tankFireStandCell = standCell
+        this.tankAimDirIdx = aimDirIdx
+        this.tankEscapeDirIdx = escapeDirIdx
+        this.tankEscapeWp1 = escapeWp1
+        this.tankEscapeWp2 = escapeWp2
+        this.tankEscapeGoal = escapeGoal
+        this.tankUseSubCellRect = useSubCellRect
+        if (useSubCellRect) {
+            this.tankRectMinX = minOf(minX, maxX)
+            this.tankRectMaxX = maxOf(minX, maxX)
+            this.tankRectMinY = minOf(minY, maxY)
+            this.tankRectMaxY = maxOf(minY, maxY)
+        } else {
+            this.tankRectMinX = 0
+            this.tankRectMaxX = 0
+            this.tankRectMinY = 0
+            this.tankRectMaxY = 0
+        }
+        this.isUrgentOrDanger = urgent
     }
 }

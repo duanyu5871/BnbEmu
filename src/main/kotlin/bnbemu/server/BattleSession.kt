@@ -647,6 +647,32 @@ class BattleSession(
         }
         val waveDestroyedBoxes = if (debugMode) ArrayList<String>(4) else null
         block(object : BattleEventSink {
+            override fun onBombPlaced(slotId: Int, bombId: Int, row: Int, col: Int, power: Int) {
+                broadcastBotBombPlaced(slotId, bombId, row, col, power)
+            }
+
+            override fun onBombLaunched(
+                slotId: Int,
+                bombId: Int,
+                originRow: Int,
+                originCol: Int,
+                landingRow: Int,
+                landingCol: Int,
+                launchDirIndex: Int,
+                power: Int,
+            ) {
+                broadcastBotBombLaunched(
+                    slotId = slotId,
+                    bombId = bombId,
+                    originRow = originRow,
+                    originCol = originCol,
+                    landingRow = landingRow,
+                    landingCol = landingCol,
+                    launchDirIndex = launchDirIndex,
+                    power = power,
+                )
+            }
+
             override fun onBombStateChanged(bombId: Int, ownerSlotId: Int, newState: Int) {
                 when {
                     newState == 1 -> {

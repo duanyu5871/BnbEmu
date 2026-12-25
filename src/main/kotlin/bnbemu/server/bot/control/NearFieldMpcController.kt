@@ -46,8 +46,12 @@ internal class NearFieldMpcController {
         enemyPosY: IntArray,
         enemyTrapped: BooleanArray,
         enemyCount: Int,
+        fallbackRailDir: Int = -1,
     ): Boolean {
-        if (plan.mode == MacroPlan.Mode.PUSH_BOX) return false
+        if (plan.mode == MacroPlan.Mode.PUSH_BOX ||
+            plan.mode == MacroPlan.Mode.KICK_BOMB ||
+            plan.mode == MacroPlan.Mode.TANK_FIRE
+        ) return false
         if (plan.mode == MacroPlan.Mode.SELF_BLAST && plan.allowHitOnStandCell) return false
 
         // 1) 近距存在受困队友或受困敌人（<= 72px，覆盖同格及相邻格边缘跨界碰触）
@@ -60,11 +64,12 @@ internal class NearFieldMpcController {
             if (abs(enemyPosX[i] - selfPosX) + abs(enemyPosY[i] - selfPosY) <= NEAR_TOUCH_ENGAGE_PX) return true
         }
 
-        // 2) 处于非安全轨道带的亚格偏移位（尤其是假安全带）且 3×3 邻域内存在活跃火焰或待爆水柱威胁
+        // 2) 处于非安全轨道带的亚格偏移位，或正准备迈步（fallbackRailDir in 0..3）且 3×3 邻域内存在活跃火焰/临爆水柱威胁：
+        //    消除“格心帧 onSafeRail=true 盲目迈出 5px -> 下一帧 onSafeRail=false MPC 激活又拉回格心”的开关滞回振荡！
         val stepTol = BotSippNavigator.maxStepPxForSpeed(speedLevel)
         val onSafeRail = BotSippNavigator.isOnColRail(selfPosX, BotHazardModel.cellCenterX(selfCol), stepTol) &&
             BotSippNavigator.isOnRowRail(selfPosY, BotHazardModel.cellCenterY(selfRow), stepTol)
-        if (!onSafeRail) {
+        if (!onSafeRail || fallbackRailDir in 0..3) {
             for (dr in -1..1) {
                 val r = selfRow + dr
                 if (r !in 0 until hazard.rows) continue
@@ -109,6 +114,10 @@ internal class NearFieldMpcController {
         enemyTrappedRemMs: LongArray,
         enemyCount: Int,
         fallbackRailDir: Int,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Int {
         // 若起点此刻已踩在活跃火中，直接交由 SafetyShield 走最短面积逃离
         if (invulnEndMs <= 0 && hazard.isHitboxUnsafeAtMs(selfPosX, selfPosY, 0)) {
@@ -117,21 +126,34 @@ internal class NearFieldMpcController {
 
         val cols = hazard.cols
         val rows = hazard.rows
+        val selfR = SimConfig.pixelToGridRow(selfPosY, rows)
+        val selfC = SimConfig.pixelToGridCol(selfPosX, cols)
+        val selfCell = selfR * cols + selfC
+        val appCell = plan.approachCell
+        val wp = plan.firstWaypointCell
+        // 与 RailMotionController.trackTouchRect 严格对齐：远距离绕墙赶往 approachCell 途中必须以当前航点为近场引导目标，
+        // 仅在已进入 approachCell 1 步邻域（且无中间绕行航点）时才直接收敛至亚格碰触矩形，防止隔墙直线拉扯引发 30Hz 抽搐。
+        val useDirectTouchRect = plan.mode == MacroPlan.Mode.TOUCH_RECT &&
+            !(appCell in 0 until hazard.cellCount && appCell != selfCell &&
+                (abs(appCell / cols - selfR) + abs(appCell % cols - selfC) > 1 ||
+                    (wp >= 0 && wp != selfCell && wp != appCell)))
+
         val goalMinX: Int
         val goalMaxX: Int
         val goalMinY: Int
         val goalMaxY: Int
-        if (plan.mode == MacroPlan.Mode.TOUCH_RECT) {
+        if (useDirectTouchRect) {
             goalMinX = plan.rectMinX
             goalMaxX = plan.rectMaxX
             goalMinY = plan.rectMinY
             goalMaxY = plan.rectMaxY
         } else {
             val goalCell = when {
+                plan.mode == MacroPlan.Mode.TOUCH_RECT && wp in 0 until hazard.cellCount -> wp
                 plan.secondWaypointCell in 0 until hazard.cellCount -> plan.secondWaypointCell
                 plan.firstWaypointCell in 0 until hazard.cellCount -> plan.firstWaypointCell
                 plan.goalCell in 0 until hazard.cellCount -> plan.goalCell
-                else -> SimConfig.pixelToGridRow(selfPosY, rows) * cols + SimConfig.pixelToGridCol(selfPosX, cols)
+                else -> selfCell
             }
             val gx = BotHazardModel.cellCenterX(goalCell % cols)
             val gy = BotHazardModel.cellCenterY(goalCell / cols)
@@ -237,7 +259,27 @@ internal class NearFieldMpcController {
                 for (step in 1..MACRO_TICKS) {
                     val pxBefore = simCursor.posX
                     val pyBefore = simCursor.posY
+                    val remBefore = simCursor.moveRemainderSubPx
                     hazard.stepKinematics(simCursor, dirEnum, speedLevel, SimConfig.CLIENT_TICK_MS, curT, canPassBox)
+                    if (forbidKick && hazard.didStepTriggerUnintendedKick(
+                            preX = pxBefore,
+                            preY = pyBefore,
+                            postX = simCursor.posX,
+                            postY = simCursor.posY,
+                            attemptedStepPx = simCursor.attemptedStepPx,
+                            dir = dirEnum,
+                            timeMs = curT,
+                            selfSlotId = selfSlotId,
+                            allowedKickBombId = allowedKickBombId,
+                            allowedKickDirIdx = allowedKickDirIdx,
+                        )
+                    ) {
+                        // 第 1 步即误踢则整条宏步剪枝；已安全推进 >= 1 步则在触泡前 1 帧精确刹停收尾
+                        simCursor.posX = pxBefore
+                        simCursor.posY = pyBefore
+                        simCursor.moveRemainderSubPx = remBefore
+                        break
+                    }
                     if (!simCursor.moved || (simCursor.posX == pxBefore && simCursor.posY == pyBefore)) {
                         break
                     }
@@ -247,6 +289,9 @@ internal class NearFieldMpcController {
                         hazard.isHitboxUnsafeMsRange(simCursor.posX, simCursor.posY, checkFrom, nextT)
                     ) {
                         // 若第一步就撞火，整条宏步非法；若已安全推进过 >=1 帧，则在火线前 1 帧精确刹停收尾！
+                        simCursor.posX = pxBefore
+                        simCursor.posY = pyBefore
+                        simCursor.moveRemainderSubPx = remBefore
                         break
                     }
                     curT = nextT

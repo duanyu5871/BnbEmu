@@ -1,5 +1,6 @@
 package bnbemu.bot
 
+import bnbemu.data.BattleAttrCatalog
 import bnbemu.data.MapCatalog
 import bnbemu.domain.PlayerProfile
 import bnbemu.handler.battle.BombHitReq
@@ -19,6 +20,7 @@ import bnbemu.netty.OpcodeManager
 import bnbemu.netty.PKT
 import bnbemu.netty.SendPacketBase
 import bnbemu.netty.handlerArray
+import bnbemu.packet.battle.BOMB_FLAG_LAUNCHED
 import bnbemu.packet.lobby.SESSION_TYPE_NORMAL
 import bnbemu.repository.InMemoryPlayerRepository
 import bnbemu.server.BattleActor
@@ -1009,5 +1011,111 @@ class NormalPvpBotTest {
         ch.runPendingTasks()
         assertTrue(battle.sim.board.isWalkable(rowClear, c0 + 2), "破箱动画结束后第一层箱应解锁通行")
         assertTrue(battle.sim.board.isDestructible(rowClear, c0 + 3), "原真人泡到期时刻后第二层箱仍不得被幽灵引爆破坏")
+    }
+
+    @Test
+    fun `online bot riding tank broadcasts op 139 SetBomberEvent on launch and fallback plain placement`() {
+        val tankItemType = BattleAttrCatalog.findItemType("Tank")
+        assertTrue(tankItemType >= 0, "Expected Tank item type in BattleAttrCatalog")
+
+        val room = createNormalPvpRoom("Online Tank Bot")
+        val botSlot = room.addServerBot(brainId = "dummy")!!
+        assertTrue(botSlot > 0)
+        // 使用 Camp01 (mapId=112)，确保有连续水平空地
+        sendStartGame(mapId = 112, themeId = 29)
+        val battle = room.battle!!
+        val botSimSlot = battle.sim.slot(botSlot)!!
+
+        // 找到一段至少 4 格连续无钉子空地的行，让坦克向右发射有足够滑行距离
+        var openRow = -1
+        var openCol = -1
+        for (r in 0 until battle.boardHeight) {
+            for (c in 0 until battle.boardWidth - 3) {
+                val b = battle.sim.board
+                if ((0..3).all { dx -> b.isWalkable(r, c + dx) && !b.isPinTileAt(r, c + dx) }) {
+                    openRow = r
+                    openCol = c
+                    break
+                }
+            }
+            if (openRow >= 0) break
+        }
+        assertTrue(openRow >= 0, "Camp01 应存在至少 4 格连续非钉子空地")
+
+        // 把 Bot 放到起点格心并骑上坦克（跳过上马锁）
+        botSimSlot.posX = openCol * SimConfig.CELL_PX
+        botSimSlot.posY = openRow * SimConfig.CELL_PX + (SimConfig.CELL_PX - 1)
+        botSimSlot.gridRow = openRow
+        botSimSlot.gridCol = openCol
+        botSimSlot.lastMoveDir = BotMoveDirection.RIGHT
+        battle.sim.setRiding(botSlot, riding = true, vehicleItemType = tankItemType)
+        botSimSlot.rideAnimLockUntilMs = 0L
+        drainPackets()
+
+        // 1) 正常发射型坦克泡：入队时处于 bombKickDelayMs 驻留期不发包，满驻留期后由 BattleSession.onTick -> runBombPhase 广播含 0x20 的 op 139
+        val launchedId = battle.sim.tryLaunchTankBomb(botSlot, BotMoveDirection.RIGHT)
+        assertTrue(launchedId >= 0, "坦克发射入队应成功")
+        assertTrue(drainPackets().none { it.first == 139 }, "驻留期未到期前不应提前广播 op 139")
+
+        ch.advanceTimeBy(battle.sim.config.bombKickDelayMs + 40L, TimeUnit.MILLISECONDS)
+        ch.runPendingTasks()
+
+        val op139Pkts = drainPackets().filter { it.first == 139 }
+        assertEquals(1, op139Pkts.size, "满驻留期后 BattleSession.runBombPhase 必须向客户端广播 S→C op 139 SetBomberEvent")
+        val buf = op139Pkts[0].second
+        buf.Decode2 // contextSlot
+        val wireSlot = buf.Decode1
+        val wireToken = buf.Decode4
+        buf.Decode4 // sourceX
+        buf.Decode4 // sourceY
+        val wireOriginRow = buf.Decode1
+        val wireOriginCol = buf.Decode1
+        buf.Decode1 // isSquareExplosion
+        val wireFlags = buf.Decode1
+        assertEquals(botSlot, wireSlot)
+        assertEquals(launchedId, wireToken)
+        assertEquals(openRow, wireOriginRow)
+        assertEquals(openCol, wireOriginCol)
+        assertTrue((wireFlags and BOMB_FLAG_LAUNCHED) != 0, "坦克发射泡必须置位 BOMB_FLAG_LAUNCHED (0x20)")
+        val wireLandingRow = buf.Decode1
+        val wireLandingCol = buf.Decode1
+        val wireLaunchDir = buf.Decode1
+        val wireBombId = buf.Decode2
+        assertEquals(openRow, wireLandingRow)
+        assertTrue(wireLandingCol >= openCol + 3, "落点列应沿发射方向滑行至少 3 格: landing=($wireLandingRow,$wireLandingCol)")
+        assertEquals(BotMoveDirection.RIGHT.dirIndex, wireLaunchDir)
+        assertEquals(launchedId, wireBombId)
+
+        // 2) 驻留期间前方相邻格被堵住：到期退化为普通原地泡，runBombPhase 仍须广播不含 0x20 的 op 139
+        val fallbackId = battle.sim.tryLaunchTankBomb(botSlot, BotMoveDirection.RIGHT)
+        assertTrue(fallbackId >= 0)
+        // 在 (openRow, openCol + 1) 放一颗障碍泡堵住前方格
+        battle.sim.registerBomb(
+            bombId = 999,
+            ownerSlotId = 0,
+            row = openRow,
+            col = openCol + 1,
+            power = 1,
+            expireAtOverrideMs = battle.sim.nowMs + 5_000L,
+        )
+        drainPackets()
+
+        ch.advanceTimeBy(battle.sim.config.bombKickDelayMs + 40L, TimeUnit.MILLISECONDS)
+        ch.runPendingTasks()
+
+        val fallbackOp139 = drainPackets().filter { it.first == 139 }
+        assertEquals(1, fallbackOp139.size, "驻留受阻退化为普通原地泡时也必须广播 op 139")
+        val fBuf = fallbackOp139[0].second
+        fBuf.Decode2 // contextSlot
+        assertEquals(botSlot, fBuf.Decode1)
+        assertEquals(fallbackId, fBuf.Decode4)
+        fBuf.Decode4 // sourceX
+        fBuf.Decode4 // sourceY
+        assertEquals(openRow, fBuf.Decode1)
+        assertEquals(openCol, fBuf.Decode1)
+        fBuf.Decode1 // isSquareExplosion
+        val fallbackFlags = fBuf.Decode1
+        assertEquals(0, fallbackFlags and BOMB_FLAG_LAUNCHED, "退化为原地普通泡时不应置位 BOMB_FLAG_LAUNCHED")
+        assertEquals(fallbackId, fBuf.Decode2)
     }
 }

@@ -322,23 +322,16 @@ class SimBoard(
      * 沿 `(fromRow, fromCol) -> (toRow, toCol)` 的正交射线（含首尾）查找第一颗固定钉子格。
      * 命中返回打包坐标 `(row shl 16) or col`（无堆分配），未命中或非正交路径返回 `-1`。
      */
-    fun findFirstPinTileOnRay(fromRow: Int, fromCol: Int, toRow: Int, toCol: Int): Int {
-        val dr = toRow - fromRow
-        val dc = toCol - fromCol
-        if (dr != 0 && dc != 0) return -1
-        val stepR = dr.compareTo(0)
-        val stepC = dc.compareTo(0)
-        val steps = kotlin.math.max(kotlin.math.abs(dr), kotlin.math.abs(dc))
-        for (s in 0..steps) {
-            val r = fromRow + stepR * s
-            val c = fromCol + stepC * s
-            if (!inBounds(r, c)) break
-            if (pinTileAtCell[cellIndex(r, c)]) {
-                return (r shl 16) or (c and 0xFFFF)
-            }
-        }
-        return -1
-    }
+    fun findFirstPinTileOnRay(fromRow: Int, fromCol: Int, toRow: Int, toCol: Int): Int =
+        SimBombTrajectory.findFirstPinTileOnRay(
+            fromRow = fromRow,
+            fromCol = fromCol,
+            toRow = toRow,
+            toCol = toCol,
+            width = width,
+            height = height,
+            isPinTile = { r, c -> pinTileAtCell[cellIndex(r, c)] },
+        )
 
     fun movableBoxSeqAt(row: Int, col: Int): Int {
         if (!inBounds(row, col)) return -1

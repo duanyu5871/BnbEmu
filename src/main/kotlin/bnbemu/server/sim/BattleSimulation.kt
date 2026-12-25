@@ -1083,32 +1083,21 @@ class BattleSimulation(
     /** 对齐 CA.exe `sub_55E32C`：检查是否有任意非滞空存活角色的 40×40 包围盒与目标格重叠（且未与源格重叠）。 */
     private fun hasActorOccupyingBoxTarget(toRow: Int, toCol: Int, fromRow: Int, fromCol: Int): Boolean {
         val cell = SimConfig.CELL_PX
-        val dstLeft = toCol * cell
-        val dstRight = dstLeft + cell
-        val dstTop = toRow * cell
-        val dstBottom = dstTop + cell
-
-        val srcLeft = fromCol * cell
-        val srcRight = srcLeft + cell
-        val srcTop = fromRow * cell
-        val srcBottom = srcTop + cell
-
         for (other in slots) {
             if (!other.hasSeat || !other.isAlive) continue
             if (other.hasPendingSpringLanding()) continue
             val ox: Int
-            val oyTop: Int
+            val oy: Int
             if (!other.isSimulated && other.posX == 0 && other.posY == 0 && (other.gridRow != 0 || other.gridCol != 0)) {
                 ox = other.gridCol * cell
-                oyTop = other.gridRow * cell
+                oy = other.gridRow * cell + (cell - 1)
             } else {
                 ox = other.posX
-                oyTop = other.posY - (cell - 1)
+                oy = other.posY
             }
-            val overlapsSrc = ox < srcRight && ox + cell > srcLeft && oyTop < srcBottom && oyTop + cell > srcTop
-            if (overlapsSrc) continue
-            val overlapsDst = ox < dstRight && ox + cell > dstLeft && oyTop < dstBottom && oyTop + cell > dstTop
-            if (overlapsDst) return true
+            if (SimBombTrajectory.isActorBoxBlockingStep(ox, oy, fromRow, fromCol, toRow, toCol)) {
+                return true
+            }
         }
         return false
     }
@@ -1686,96 +1675,18 @@ class BattleSimulation(
         if (slot.isRiding || !slot.stats.canKick) return false
         if (slot.isRideAnimLocked(nowMs) || slot.isReleaseAnimLocked(nowMs) || slot.hasPendingSpringLanding()) return false
 
-        val axisMoved = if (dir.dx != 0) kotlin.math.abs(slot.posX - preX) else kotlin.math.abs(slot.posY - preY)
-        if (axisMoved >= attemptedStepPx) return false
-
-        val cell = SimConfig.CELL_PX
-        val inset = SimConfig.BOMB_COLLISION_INSET_PX
-        val maxPosX = (width - 1) * cell
-        val maxPosY = (height - 1) * cell + (cell - 1)
-        val sweepPx = attemptedStepPx.coerceAtMost(SimConfig.MAX_SUBSTEP_PX)
-        val probeX: Int
-        val probeY: Int
-        val nextX: Int
-        val nextY: Int
-        if (dir.dx != 0) {
-            val stopX = slot.posX
-            val alignedAtStop = stopX % cell == 0 ||
-                (stopX + inset) % cell == 0 ||
-                (stopX + cell - inset) % cell == 0
-            if (alignedAtStop) {
-                probeX = stopX
-                probeY = preY
-                nextX = (probeX + dir.dx).coerceIn(SimConfig.MIN_POS_X, maxPosX)
-            } else {
-                probeX = preX
-                probeY = preY
-                nextX = (probeX + dir.dx * sweepPx).coerceIn(SimConfig.MIN_POS_X, maxPosX)
-            }
-            nextY = probeY
-        } else {
-            val stopY = slot.posY
-            val stopTopY = stopY - (cell - 1)
-            val alignedAtStop = stopTopY % cell == 0 ||
-                (stopTopY + inset) % cell == 0 ||
-                (stopTopY + cell - inset) % cell == 0
-            if (alignedAtStop) {
-                probeX = preX
-                probeY = stopY
-                nextY = (probeY + dir.dy).coerceIn(SimConfig.MIN_POS_Y, maxPosY)
-            } else {
-                probeX = preX
-                probeY = preY
-                nextY = (probeY + dir.dy * sweepPx).coerceIn(SimConfig.MIN_POS_Y, maxPosY)
-            }
-            nextX = probeX
+        return SimKinematics.forEachSweepKickCandidate(
+            preX = preX,
+            preY = preY,
+            postX = slot.posX,
+            postY = slot.posY,
+            dir = dir,
+            attemptedStepPx = attemptedStepPx,
+            width = width,
+            height = height,
+        ) { bombRow, bombCol ->
+            requestKickBombAtCell(slot, bombRow, bombCol, dir, sink)
         }
-        if (nextX == probeX && nextY == probeY) return false
-
-        var kickedAny = false
-        // 1) 第一段碰撞：40×40 完整包围盒前缘（同时检测边角跨越的 1~2 格）
-        if (dir.dx != 0) {
-            val curEdgeCol = if (dir.dx < 0) probeX / cell else (probeX + cell - 1) / cell
-            val nextEdgeCol = if (dir.dx < 0) nextX / cell else (nextX + cell - 1) / cell
-            if (nextEdgeCol != curEdgeCol) {
-                val r0 = (probeY - (cell - 1)) / cell
-                val r1 = probeY / cell
-                if (requestKickBombAtCell(slot, r0, nextEdgeCol, dir, sink)) kickedAny = true
-                if (!kickedAny && r1 != r0 && requestKickBombAtCell(slot, r1, nextEdgeCol, dir, sink)) kickedAny = true
-            }
-        } else {
-            val curEdgeRow = if (dir.dy < 0) (probeY - (cell - 1)) / cell else probeY / cell
-            val nextEdgeRow = if (dir.dy < 0) (nextY - (cell - 1)) / cell else nextY / cell
-            if (nextEdgeRow != curEdgeRow) {
-                val c0 = probeX / cell
-                val c1 = (probeX + cell - 1) / cell
-                if (requestKickBombAtCell(slot, nextEdgeRow, c0, dir, sink)) kickedAny = true
-                if (!kickedAny && c1 != c0 && requestKickBombAtCell(slot, nextEdgeRow, c1, dir, sink)) kickedAny = true
-            }
-        }
-        if (kickedAny) return true
-
-        // 2) 第二段碰撞：15px 内缩 10×10 中心盒前缘（对应 CA.exe sub_4636D2 a6=1）
-        if (dir.dx != 0) {
-            val curInsetCol = if (dir.dx < 0) (probeX + inset) / cell else (probeX + cell - 1 - inset) / cell
-            val nextInsetCol = if (dir.dx < 0) (nextX + inset) / cell else (nextX + cell - 1 - inset) / cell
-            if (nextInsetCol != curInsetCol) {
-                val r0 = (probeY - (cell - 1) + inset) / cell
-                val r1 = (probeY - inset) / cell
-                if (requestKickBombAtCell(slot, r0, nextInsetCol, dir, sink)) kickedAny = true
-                if (!kickedAny && r1 != r0 && requestKickBombAtCell(slot, r1, nextInsetCol, dir, sink)) kickedAny = true
-            }
-        } else {
-            val curInsetRow = if (dir.dy < 0) (probeY - (cell - 1) + inset) / cell else (probeY - inset) / cell
-            val nextInsetRow = if (dir.dy < 0) (nextY - (cell - 1) + inset) / cell else (nextY - inset) / cell
-            if (nextInsetRow != curInsetRow) {
-                val c0 = (probeX + inset) / cell
-                val c1 = (probeX + cell - 1 - inset) / cell
-                if (requestKickBombAtCell(slot, nextInsetRow, c0, dir, sink)) kickedAny = true
-                if (!kickedAny && c1 != c0 && requestKickBombAtCell(slot, nextInsetRow, c1, dir, sink)) kickedAny = true
-            }
-        }
-        return kickedAny
     }
 
     /**
@@ -1924,32 +1835,19 @@ class BattleSimulation(
         fromRow: Int,
         fromCol: Int,
         dir: BotMoveDirection,
-    ): Int {
-        var r = fromRow
-        var c = fromCol
-        var landRow = fromRow
-        var landCol = fromCol
-        if (dir == BotMoveDirection.NONE) return (landRow shl 16) or (landCol and 0xFFFF)
-        while (true) {
-            val nr = r + dir.dy
-            val nc = c + dir.dx
-            if (!board.inBounds(nr, nc)) break
-            if (!board.canProjectileStep(r, c, nr, nc, dir.dirIndex)) break
-            val kind = board.tileKindAt(nr, nc)
-            val isBarbedWire = kind == TileKind.BARBED_WIRE
-            if (!kind.walkable && !isBarbedWire) break
-            if (hasActiveBombAt(nr, nc)) break
-            if (board.obstacleTypeAt(nr, nc) >= 0) break
-            if (hasActorOccupyingBoxTarget(toRow = nr, toCol = nc, fromRow = r, fromCol = c)) break
-            r = nr
-            c = nc
-            if (!isBarbedWire) {
-                landRow = nr
-                landCol = nc
-            }
-        }
-        return (landRow shl 16) or (landCol and 0xFFFF)
-    }
+    ): Int = SimBombTrajectory.traceSlideEnd(
+        fromRow = fromRow,
+        fromCol = fromCol,
+        dir = dir,
+        width = width,
+        height = height,
+        canProjectileStep = { r0, c0, r1, c1, dirIdx -> board.canProjectileStep(r0, c0, r1, c1, dirIdx) },
+        isWalkable = { r, c -> board.tileKindAt(r, c).walkable },
+        isBarbedWire = { r, c -> board.tileKindAt(r, c) == TileKind.BARBED_WIRE },
+        hasActiveBomb = { r, c -> hasActiveBombAt(r, c) },
+        hasObstacle = { r, c -> board.obstacleTypeAt(r, c) >= 0 },
+        hasBlockingActor = { r0, c0, r1, c1 -> hasActorOccupyingBoxTarget(toRow = r1, toCol = c1, fromRow = r0, fromCol = c0) },
+    )
 
     fun placeBotBomb(
         slotId: Int,
@@ -2657,8 +2555,17 @@ class BattleSimulation(
         override val bombFuseMs: Long get() = this@BattleSimulation.config.bombFuseMs
         override val flameWindowMs: Long get() = this@BattleSimulation.board.flameWindowMs
         override val boxPushHoldMs: Long get() = this@BattleSimulation.config.boxPushHoldMs
+        override val bombKickDelayMs: Long get() = this@BattleSimulation.config.bombKickDelayMs
+        override val defaultLandingFuseMs: Long get() = this@BattleSimulation.config.defaultLandingFuseMs
+        override val launchedBombActivationDelayMs: Long get() = this@BattleSimulation.config.launchedBombActivationDelayMs
 
         override fun tileKindAt(row: Int, col: Int): TileKind = board.tileKindAt(row, col)
+
+        override fun moveMaskAt(row: Int, col: Int): Int = board.moveMaskAt(row, col)
+
+        override fun projectileMaskAt(row: Int, col: Int): Int = board.projectileMaskAt(row, col)
+
+        override fun flameMaskAt(row: Int, col: Int): Int = board.flameMaskAt(row, col)
 
         override fun tileHpAt(row: Int, col: Int): Int = board.tileHpAt(row, col)
 
@@ -2716,6 +2623,8 @@ class BattleSimulation(
             slots.getOrNull(slotId)?.stats?.speedPxPerSec ?: DEFAULT_FALLBACK_SPEED_PX_PER_SEC
         override fun slotIsRiding(slotId: Int): Boolean = slots.getOrNull(slotId)?.isRiding ?: false
         override fun slotVehicleItemType(slotId: Int): Int = slots.getOrNull(slotId)?.vehicleItemType ?: -1
+        override fun slotIsTank(slotId: Int): Boolean =
+            slots.getOrNull(slotId)?.stats?.activeShipSpec?.isTank == true
         override fun slotCanPassBox(slotId: Int): Boolean = slots.getOrNull(slotId)?.stats?.canPassBox ?: false
         override fun slotCannotEatItem(slotId: Int): Boolean = slots.getOrNull(slotId)?.stats?.cannotEatItem ?: false
         override fun slotCanKick(slotId: Int): Boolean = slots.getOrNull(slotId)?.stats?.canKick ?: false
@@ -2772,6 +2681,26 @@ class BattleSimulation(
         override fun slotMoveRemainderSubPx(slotId: Int): Long =
             slots.getOrNull(slotId)?.moveRemainderSubPx ?: 0L
 
+        override fun slotPendingKickBombId(slotId: Int): Int {
+            val s = slots.getOrNull(slotId) ?: return -1
+            if (!s.hasSeat || !s.isAlive || s.isTrapped || s.isRiding || !s.stats.canKick) return -1
+            return s.pendingKickBombId
+        }
+
+        override fun slotPendingKickRow(slotId: Int): Int =
+            if (slotPendingKickBombId(slotId) >= 0) slots[slotId].pendingKickRow else -1
+
+        override fun slotPendingKickCol(slotId: Int): Int =
+            if (slotPendingKickBombId(slotId) >= 0) slots[slotId].pendingKickCol else -1
+
+        override fun slotPendingKickDir(slotId: Int): BotMoveDirection =
+            if (slotPendingKickBombId(slotId) >= 0) slots[slotId].pendingKickDir else BotMoveDirection.NONE
+
+        override fun slotPendingKickRemainingMs(slotId: Int): Long {
+            if (slotPendingKickBombId(slotId) < 0) return 0L
+            return (slots[slotId].pendingKickExecuteAtMs - this@BattleSimulation.nowMs).coerceAtLeast(0L)
+        }
+
         override val bombCount: Int get() = this@BattleSimulation.activeBombCount
         override fun bombIdAt(index: Int): Int = bombPool[index].id
         override fun bombOwnerAt(index: Int): Int = bombPool[index].ownerSlotId
@@ -2782,6 +2711,17 @@ class BattleSimulation(
         override fun bombIsRemoteAt(index: Int): Boolean = bombPool[index].isRemote
         override fun bombIsMovingAt(index: Int): Boolean = bombPool[index].isMoving
         override fun bombLandingFuseMsAt(index: Int): Long = bombPool[index].landingFuseMs
+        override fun bombIsPendingLaunchAt(index: Int): Boolean = bombPool[index].pendingLaunchAtMs > 0L
+        override fun bombPendingLaunchRemainingMsAt(index: Int): Long {
+            val b = bombPool[index]
+            return if (b.pendingLaunchAtMs <= 0L) 0L else (b.pendingLaunchAtMs - nowMs).coerceAtLeast(0L)
+        }
+        override fun bombPendingLaunchDirAt(index: Int): BotMoveDirection =
+            if (bombPool[index].pendingLaunchAtMs > 0L) bombPool[index].pendingLaunchDir else BotMoveDirection.NONE
+        override fun bombActivateRemainingMsAt(index: Int): Long {
+            val b = bombPool[index]
+            return if (b.activateAtMs <= 0L) 0L else (b.activateAtMs - nowMs).coerceAtLeast(0L)
+        }
 
         override val pendingDartCount: Int get() = this@BattleSimulation.pendingDartCount
         override fun pendingDartBombIdAt(index: Int): Int = pendingDartBombId[index]
@@ -2862,25 +2802,7 @@ class BattleSimulation(
             fromCol: Int,
             toRow: Int,
             toCol: Int,
-        ): Long {
-            val cell = SimConfig.CELL_PX
-            var curX = fromCol * cell
-            var curY = fromRow * cell + (cell - 1)
-            val dstX = toCol * cell
-            val dstY = toRow * cell + (cell - 1)
-            if (curX == dstX && curY == dstY) return 0L
-            var ticks = 0
-            while (ticks < 60 && (curX != dstX || curY != dstY)) {
-                ticks++
-                val stepX = clientLaunchStepPx(curX, dstX)
-                val stepY = clientLaunchStepPx(curY, dstY)
-                if (dstX < curX) curX -= stepX
-                else if (dstX > curX) curX += stepX
-                else if (dstY > curY) curY += stepY
-                else if (dstY < curY) curY -= stepY
-            }
-            return ticks * SimConfig.CLIENT_TICK_MS
-        }
+        ): Long = SimBombTrajectory.estimateClientBombSlideMs(fromRow, fromCol, toRow, toCol)
 
         /**
          * 按真端 `CA.exe sub_45A633 + sub_459C69 + sub_4741C5` 估算发射泡从 `origin` 飞往 `landing`
@@ -2893,56 +2815,13 @@ class BattleSimulation(
             landingCol: Int,
             pinRow: Int,
             pinCol: Int,
-        ): Long {
-            val cell = SimConfig.CELL_PX
-            var curX = originCol * cell
-            var curY = originRow * cell + (cell - 1)
-            val dstX = landingCol * cell
-            val dstY = landingRow * cell + (cell - 1)
-            var ticks = 0
-            while (ticks < 60) {
-                ticks++
-                if (curY / cell == pinRow && curX / cell == pinCol) {
-                    return ticks * SimConfig.CLIENT_TICK_MS
-                }
-                if (curX == dstX && curY == dstY) {
-                    break
-                }
-                val stepX = clientLaunchStepPx(curX, dstX)
-                val stepY = clientLaunchStepPx(curY, dstY)
-                if (dstX < curX) {
-                    curX -= stepX
-                    if (stepX > cell && curX / cell + 1 == pinCol && curY / cell == pinRow) {
-                        curX = pinCol * cell
-                    }
-                } else if (dstX > curX) {
-                    curX += stepX
-                    if (stepX > cell && curX / cell - 1 == pinCol && curY / cell == pinRow) {
-                        curX = pinCol * cell
-                    }
-                } else if (dstY > curY) {
-                    curY += stepY
-                    if (stepY > cell && curY / cell - 1 == pinRow && curX / cell == pinCol) {
-                        curY = pinRow * cell
-                    }
-                } else if (dstY < curY) {
-                    curY -= stepY
-                    if (stepY > cell && curY / cell + 1 == pinRow && curX / cell == pinCol) {
-                        curY = pinRow * cell
-                    }
-                }
-            }
-            return ticks * SimConfig.CLIENT_TICK_MS
-        }
-
-        private fun clientLaunchStepPx(cur: Int, dst: Int): Int {
-            val dist = kotlin.math.abs(dst - cur)
-            return when {
-                dist > 520 -> 40
-                dist > 152 -> (dist - 1) / 8 + 1
-                dist > 20 -> 20
-                else -> dist
-            }
-        }
+        ): Long = SimBombTrajectory.estimateClientLaunchedBombPinHitMs(
+            originRow = originRow,
+            originCol = originCol,
+            landingRow = landingRow,
+            landingCol = landingCol,
+            pinRow = pinRow,
+            pinCol = pinCol,
+        )
     }
 }

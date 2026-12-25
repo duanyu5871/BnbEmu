@@ -386,26 +386,134 @@ object SimKinematics {
             if (curY != targetY) {
                 val delta = (targetY - curY).coerceIn(-stepPx, stepPx)
                 val ny = (curY + delta).coerceIn(SimConfig.MIN_POS_Y, maxPosY)
-                if (ny != curY &&
-                    canOccupy(curX, curY, curX, ny, width, height, canPassBox = false, isWalkable, isDestructible, hasActiveBomb)
-                ) {
-                    cursor.posY = ny
-                    return if (ny < curY) BotMoveDirection.UP else BotMoveDirection.DOWN
+                    if (ny != curY &&
+                        canOccupy(curX, curY, curX, ny, width, height, canPassBox = false, isWalkable, isDestructible, hasActiveBomb)
+                    ) {
+                        cursor.posY = ny
+                        return if (ny < curY) BotMoveDirection.UP else BotMoveDirection.DOWN
+                    }
+                }
+            } else if (dir.dy != 0) {
+                val targetX = boxCol * cell
+                if (curX != targetX) {
+                    val delta = (targetX - curX).coerceIn(-stepPx, stepPx)
+                    val nx = (curX + delta).coerceIn(SimConfig.MIN_POS_X, maxPosX)
+                    if (nx != curX &&
+                        canOccupy(curX, curY, nx, curY, width, height, canPassBox = false, isWalkable, isDestructible, hasActiveBomb)
+                    ) {
+                        cursor.posX = nx
+                        return if (nx < curX) BotMoveDirection.LEFT else BotMoveDirection.RIGHT
+                    }
                 }
             }
-        } else if (dir.dy != 0) {
-            val targetX = boxCol * cell
-            if (curX != targetX) {
-                val delta = (targetX - curX).coerceIn(-stepPx, stepPx)
-                val nx = (curX + delta).coerceIn(SimConfig.MIN_POS_X, maxPosX)
-                if (nx != curX &&
-                    canOccupy(curX, curY, nx, curY, width, height, canPassBox = false, isWalkable, isDestructible, hasActiveBomb)
-                ) {
-                    cursor.posX = nx
-                    return if (nx < curX) BotMoveDirection.LEFT else BotMoveDirection.RIGHT
-                }
+            return null
+        }
+
+    /**
+     * 对齐 CA.exe `CGOBomber_StepLinearCollision` (`0x004636D2`) -> `CGameStage_HandleTilePushOrKick` (`0x0054EC0D`)
+     * 的同源踢泡扫掠前缘检测：
+     * - 仅当沿移动主轴实际推进像素 `axisMoved < attemptedStepPx`（被格线或内缩盒阻挡截停）时触发；
+     * - 第一段（`40×40` 完整包围盒前缘）：跨入新行/列时按顺序检测覆盖的 `1..2` 个格子（支持边角擦踢）；
+     * - 第二段（`15px` 内缩 `10×10` 中心盒前缘，`a6 = 1`）：刚离开水泡中心盒、外盒仍重叠时折返撞泡检测覆盖的 `1..2` 个格子；
+     * - [tryKickAtCell] 返回 `true` 时立即短路返回 `true`（与权威仿真 `tryKickBombsOnMoveSweep` 逐帧等价）。
+     */
+    inline fun forEachSweepKickCandidate(
+        preX: Int,
+        preY: Int,
+        postX: Int,
+        postY: Int,
+        dir: BotMoveDirection,
+        attemptedStepPx: Int,
+        width: Int,
+        height: Int,
+        tryKickAtCell: (bombRow: Int, bombCol: Int) -> Boolean,
+    ): Boolean {
+        if (dir == BotMoveDirection.NONE || attemptedStepPx <= 0) return false
+        val axisMoved = if (dir.dx != 0) kotlin.math.abs(postX - preX) else kotlin.math.abs(postY - preY)
+        if (axisMoved >= attemptedStepPx) return false
+
+        val cell = SimConfig.CELL_PX
+        val inset = SimConfig.BOMB_COLLISION_INSET_PX
+        val maxPosX = (width - 1) * cell
+        val maxPosY = (height - 1) * cell + (cell - 1)
+        val sweepPx = attemptedStepPx.coerceAtMost(SimConfig.MAX_SUBSTEP_PX)
+        val probeX: Int
+        val probeY: Int
+        val nextX: Int
+        val nextY: Int
+        if (dir.dx != 0) {
+            val alignedAtStop = postX % cell == 0 ||
+                (postX + inset) % cell == 0 ||
+                (postX + cell - inset) % cell == 0
+            if (alignedAtStop) {
+                probeX = postX
+                probeY = preY
+                nextX = (probeX + dir.dx).coerceIn(SimConfig.MIN_POS_X, maxPosX)
+            } else {
+                probeX = preX
+                probeY = preY
+                nextX = (probeX + dir.dx * sweepPx).coerceIn(SimConfig.MIN_POS_X, maxPosX)
+            }
+            nextY = probeY
+        } else {
+            val stopTopY = postY - (cell - 1)
+            val alignedAtStop = stopTopY % cell == 0 ||
+                (stopTopY + inset) % cell == 0 ||
+                (stopTopY + cell - inset) % cell == 0
+            if (alignedAtStop) {
+                probeX = preX
+                probeY = postY
+                nextY = (probeY + dir.dy).coerceIn(SimConfig.MIN_POS_Y, maxPosY)
+            } else {
+                probeX = preX
+                probeY = preY
+                nextY = (probeY + dir.dy * sweepPx).coerceIn(SimConfig.MIN_POS_Y, maxPosY)
+            }
+            nextX = probeX
+        }
+        if (nextX == probeX && nextY == probeY) return false
+
+        // 1) 第一段碰撞：40×40 完整包围盒前缘（同时检测边角跨越的 1~2 格）
+        if (dir.dx != 0) {
+            val curEdgeCol = if (dir.dx < 0) probeX / cell else (probeX + cell - 1) / cell
+            val nextEdgeCol = if (dir.dx < 0) nextX / cell else (nextX + cell - 1) / cell
+            if (nextEdgeCol != curEdgeCol) {
+                val r0 = (probeY - (cell - 1)) / cell
+                val r1 = probeY / cell
+                if (tryKickAtCell(r0, nextEdgeCol)) return true
+                if (r1 != r0 && tryKickAtCell(r1, nextEdgeCol)) return true
+            }
+        } else {
+            val curEdgeRow = if (dir.dy < 0) (probeY - (cell - 1)) / cell else probeY / cell
+            val nextEdgeRow = if (dir.dy < 0) (nextY - (cell - 1)) / cell else nextY / cell
+            if (nextEdgeRow != curEdgeRow) {
+                val c0 = probeX / cell
+                val c1 = (probeX + cell - 1) / cell
+                if (tryKickAtCell(nextEdgeRow, c0)) return true
+                if (c1 != c0 && tryKickAtCell(nextEdgeRow, c1)) return true
             }
         }
-        return null
+
+        // 2) 第二段碰撞：15px 内缩 10×10 中心盒前缘（对应 CA.exe sub_4636D2 a6=1）
+        if (dir.dx != 0) {
+            val curInsetCol = if (dir.dx < 0) (probeX + inset) / cell else (probeX + cell - 1 - inset) / cell
+            val nextInsetCol = if (dir.dx < 0) (nextX + inset) / cell else (nextX + cell - 1 - inset) / cell
+            if (nextInsetCol != curInsetCol) {
+                val r0 = (probeY - (cell - 1) + inset) / cell
+                val r1 = (probeY - inset) / cell
+                if (tryKickAtCell(r0, nextInsetCol)) return true
+                if (r1 != r0 && tryKickAtCell(r1, nextInsetCol)) return true
+            }
+        } else {
+            val curInsetRow = if (dir.dy < 0) (probeY - (cell - 1) + inset) / cell else (probeY - inset) / cell
+            val nextInsetRow = if (dir.dy < 0) (nextY - (cell - 1) + inset) / cell else (nextY - inset) / cell
+            if (nextInsetRow != curInsetRow) {
+                val c0 = (probeX + inset) / cell
+                val c1 = (probeX + cell - 1 - inset) / cell
+                if (tryKickAtCell(nextInsetRow, c0)) return true
+                if (c1 != c0 && tryKickAtCell(nextInsetRow, c1)) return true
+            }
+        }
+        return false
     }
 }

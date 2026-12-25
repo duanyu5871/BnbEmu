@@ -11,7 +11,9 @@ import bnbemu.server.bot.control.RailMotionController
 import bnbemu.server.bot.model.BotHazardModel
 import bnbemu.server.bot.nav.BotSippNavigator
 import bnbemu.server.bot.planner.TacticalActiveItemPlanner
+import bnbemu.server.bot.planner.TacticalBombKickPlanner
 import bnbemu.server.bot.planner.TacticalBoxPushPlanner
+import bnbemu.server.bot.planner.TacticalTankPlanner
 import bnbemu.server.sim.SimConfig
 import bnbemu.server.sim.SimKinematicCursor
 import kotlin.math.abs
@@ -53,6 +55,8 @@ data class TacticalParams(
     val dirInertiaBonus: Int = 16,
     /** 是否启用龟速载具（慢乌龟/破飞艇等）主动自炸下马策略。 */
     val enableSlowVehicleSelfBlast: Boolean = true,
+    /** 是否启用主动战术踢泡（阶段一、二默认关闭，阶段三开启）。 */
+    val enableActiveBombKick: Boolean = false,
 )
 
 /**
@@ -81,11 +85,14 @@ class TacticalBotBrain(
     private val navigator = BotSippNavigator()
     private val pushPlanner = TacticalBoxPushPlanner()
     private val activePlanner = TacticalActiveItemPlanner()
+    private val kickPlanner = TacticalBombKickPlanner()
+    private val tankPlanner = TacticalTankPlanner()
     private val macroPlan = MacroPlan()
     private val railController = RailMotionController()
     private val mpcController = NearFieldMpcController()
     private val safetyShield = KinematicSafetyShield()
     private val wakeupCursor = SimKinematicCursor()
+    private val turnStepCursor33 = SimKinematicCursor()
 
     // 每实例复用原语工作区（运行期零 GC）
     private var bufCells = 0
@@ -95,6 +102,7 @@ class TacticalBotBrain(
     private var avoidOverwriteItem = BooleanArray(0)
     private var hasAvoidOverwriteItems = false
     private var preferWireBreakout = false
+    private var isHighPriorityTankMap = false
     private var boxField = IntArray(0)
     private var interceptField = IntArray(0)
     private var distToEnemy = IntArray(0)
@@ -104,6 +112,7 @@ class TacticalBotBrain(
     private var cellStaticScore = IntArray(0)
     private var allyCrowdPenalty = IntArray(0)
     private var dangerCrowdPenalty = IntArray(0)
+    private var leadChokeBlocked = BooleanArray(0)
     private var bfsQueue = IntArray(0)
     private var bfsInQueue = BooleanArray(0)
     private var enemyBfsDist = IntArray(0)
@@ -154,7 +163,9 @@ class TacticalBotBrain(
     private var lastPlanAtMs: Long = Long.MIN_VALUE / 4
     private var lastBombCount: Int = -1
     private var lastPendingDartCount: Int = 0
+    private var lastPendingKickBombId: Int = -1
     private var pendingDartSimHazardActive: Boolean = false
+    private var pendingTankFireSimHazardActive: Boolean = false
     private var lastSelfCell: Int = -1
     private var lastTrappedMask: Int = 0
 
@@ -186,7 +197,9 @@ class TacticalBotBrain(
         lastPlanAtMs = Long.MIN_VALUE / 4
         lastBombCount = -1
         lastPendingDartCount = 0
+        lastPendingKickBombId = -1
         pendingDartSimHazardActive = false
+        pendingTankFireSimHazardActive = false
         lastSelfCell = -1
         lastTrappedMask = 0
         oscAnchorPosX = Int.MIN_VALUE
@@ -215,6 +228,8 @@ class TacticalBotBrain(
         prevSlotMovedAtMs.fill(Long.MIN_VALUE / 4)
         pushPlanner.reset()
         activePlanner.reset()
+        kickPlanner.reset()
+        tankPlanner.reset()
         macroPlan.clearAll()
     }
 
@@ -277,12 +292,12 @@ class TacticalBotBrain(
         val curFirstCellUnsafeMs = hazard.firstCellUnsafeMs(
             selfCell, invulnEndMs, BotHazardModel.MAX_HORIZON_MS,
         )
-        val curFirstHazardMs = min(curFirstHitboxUnsafeMs, curFirstCellUnsafeMs)
-        // selfOnHazard：当前格或 32×15 脚底框未来存在水柱波及（用于禁用顺手放泡/推箱/防抖拉黑等保护性护栏）
+        // selfOnHazard：当前格或 32×15 脚底框未来存在水柱波及（用于禁用顺手放泡/推箱等保护性护栏）
         val selfOnHazard = curFirstHitboxUnsafeMs != BotHazardModel.INF_TIME || hazard.isCellUnsafeEver(selfCell)
-        // selfUrgentDanger：仅当已踩火或最早受火时刻进入紧急阈值时切入纯逃生模式，与巡航 SIPP 跨线余量/安全护盾对齐
+        // selfUrgentDanger：严格基于真实 32×15 像素受火框（与 KinematicSafetyShield / NearFieldMpcController 完全同源），
+        // 避免角色已处在半身免伤安全带（curFirstHitboxUnsafeMs == INF_TIME）时仅因逻辑格中心着火误入恐慌逃生与护盾 30Hz 对抗
         val selfUrgentDanger = (invulnEndMs <= 0 && obs.selfIsPoseOnFlame) ||
-            curFirstHazardMs <= BotHazardModel.URGENT_HAZARD_MS
+            curFirstHitboxUnsafeMs <= BotHazardModel.URGENT_HAZARD_MS
         val dangerWakeupMs = BotHazardModel.URGENT_HAZARD_MS + 50
 
         var trappedMask = 0
@@ -292,18 +307,30 @@ class TacticalBotBrain(
             }
         }
 
-        // 检查下一步（按 45ms 抖动上界）是否会横擦或拐角滑入近期危险带，若是则立即强制唤醒重规划
+        // 检查下一步（按 45ms 抖动上界）是否会横擦或拐角滑入近期危险带、或触发非意图踢泡，若是则立即强制唤醒重规划
+        val preCheckForbidKick = obs.selfCanKick && !obs.selfIsRiding && macroPlan.mode != MacroPlan.Mode.KICK_BOMB
         val nextStepEntersDanger = if (plannedMove != BotMoveDirection.NONE) {
             wakeupCursor.set(selfPosX, selfPosY, selfRemSubPx)
             hazard.stepKinematics(wakeupCursor, plannedMove, speedLevel, 45L, 0, canPassBox)
-            hazard.firstHitboxUnsafeMs(wakeupCursor.posX, wakeupCursor.posY, invulnEndMs, dangerWakeupMs) != BotHazardModel.INF_TIME
+            hazard.firstHitboxUnsafeMs(wakeupCursor.posX, wakeupCursor.posY, invulnEndMs, dangerWakeupMs) != BotHazardModel.INF_TIME ||
+                (preCheckForbidKick && hazard.didStepTriggerUnintendedKick(
+                    preX = selfPosX,
+                    preY = selfPosY,
+                    postX = wakeupCursor.posX,
+                    postY = wakeupCursor.posY,
+                    attemptedStepPx = wakeupCursor.attemptedStepPx,
+                    dir = plannedMove,
+                    timeMs = 0,
+                    selfSlotId = obs.selfSlotId,
+                ))
         } else {
             false
         }
         val stepTol = BotSippNavigator.maxStepPxForSpeed(speedLevel)
         val onCurrentRail = BotSippNavigator.isOnColRail(selfPosX, BotHazardModel.cellCenterX(selfCol), stepTol) &&
             BotSippNavigator.isOnRowRail(selfPosY, BotHazardModel.cellCenterY(selfRow), stepTol)
-        val reachedFinalWaypoint = macroPlan.mode == MacroPlan.Mode.RAIL_WAYPOINTS &&
+        val reachedFinalWaypoint = (macroPlan.mode == MacroPlan.Mode.RAIL_WAYPOINTS ||
+            (macroPlan.mode == MacroPlan.Mode.TANK_FIRE && selfCell != macroPlan.tankFireStandCell)) &&
             macroPlan.firstWaypointCell == selfCell &&
             macroPlan.secondWaypointCell < 0 &&
             onCurrentRail
@@ -332,8 +359,10 @@ class TacticalBotBrain(
             selfCell != lastSelfCell ||
             obs.bombCount != lastBombCount ||
             obs.pendingDartCount != lastPendingDartCount ||
+            obs.selfPendingKickBombId != lastPendingKickBombId ||
             trappedMask != lastTrappedMask ||
             macroPlan.mode == MacroPlan.Mode.TOUCH_RECT ||
+            macroPlan.mode == MacroPlan.Mode.KICK_BOMB ||
             obs.selfIsPoseOnFlame ||
             curFirstHitboxUnsafeMs <= dangerWakeupMs ||
             nextStepEntersDanger ||
@@ -341,11 +370,13 @@ class TacticalBotBrain(
             reachedFinalWaypoint
 
         pendingDartSimHazardActive = false
+        pendingTankFireSimHazardActive = false
         if (needReplan) {
             lastPlanAtMs = nowMs
             lastSelfCell = selfCell
             lastBombCount = obs.bombCount
             lastPendingDartCount = obs.pendingDartCount
+            lastPendingKickBombId = obs.selfPendingKickBombId
             lastTrappedMask = trappedMask
 
             runTacticalPlanner(
@@ -381,20 +412,20 @@ class TacticalBotBrain(
         macroPlan.pendingUseActiveItem = false
         macroPlan.pendingActiveItemDirIdx = -1
 
-        // 发射飞镖的当帧，用预演提前引爆后的 simHazard 复核轨道追踪与运动学安全护盾，防止同帧步入刚狙爆的水柱
-        val execHazard = if (pendingDartSimHazardActive && shouldUseActiveItem && activeItemDirIdx in 0..3) {
-            simHazard
-        } else {
-            hazard
-        }
+        val activeKickMode = macroPlan.mode == MacroPlan.Mode.KICK_BOMB &&
+            macroPlan.kickTargetBombId >= 0 &&
+            macroPlan.kickDirIdx in 0..3
+        val forbidKickNow = obs.selfCanKick && !obs.selfIsRiding
+        val allowedKickBombId = if (activeKickMode) macroPlan.kickTargetBombId else -1
+        val allowedKickDirIdx = if (activeKickMode) macroPlan.kickDirIdx else -1
 
-        // 1) 格心轨道追踪器（保证换轴先归心、跨帧自动衔接航点、推箱先对齐格心）
+        // 1) 格心轨道追踪器（保证换轴先归心、跨帧自动衔接航点、推箱先对齐格心、贴泡前提前刹停/换轴）
         var chosenDir = if (shouldUseActiveItem && activeItemDirIdx in 0..3 && macroPlan.mode == MacroPlan.Mode.IDLE) {
             -1
         } else {
             railController.track(
                 plan = macroPlan,
-                hazard = execHazard,
+                hazard = if (pendingDartSimHazardActive && shouldUseActiveItem && activeItemDirIdx in 0..3) simHazard else hazard,
                 selfCell = selfCell,
                 selfPosX = selfPosX,
                 selfPosY = selfPosY,
@@ -402,7 +433,215 @@ class TacticalBotBrain(
                 speedLevel = speedLevel,
                 canPassBox = canPassBox,
                 invulnEndMs = invulnEndMs,
+                forbidKick = forbidKickNow,
+                selfSlotId = obs.selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
+                selfPendingKickBombId = obs.selfPendingKickBombId,
             )
+        }
+
+        // 1.5) 30Hz 坦克对准发射微序列状态机（严格对齐 BattleSimulation.tryPlaceBotBomb：intentMove != NONE ? intentMove : lastMoveDir）
+        if (macroPlan.mode == MacroPlan.Mode.TANK_FIRE && !shouldUseActiveItem) {
+            val atStandCell = selfCell == macroPlan.tankFireStandCell
+            val aimDirIdx = macroPlan.tankAimDirIdx
+            val aimDir = if (aimDirIdx in 0..3) BotHazardModel.DIR_ENUMS[aimDirIdx] else BotMoveDirection.NONE
+            val facingAligned = aimDir != BotMoveDirection.NONE && obs.selfFacingDir == aimDir
+            val strictlyInSubRect = !macroPlan.tankUseSubCellRect ||
+                (selfPosX in macroPlan.tankRectMinX..macroPlan.tankRectMaxX &&
+                    selfPosY in macroPlan.tankRectMinY..macroPlan.tankRectMaxY)
+            val inOrthSubBand = !macroPlan.tankUseSubCellRect ||
+                if (aimDirIdx == 0 || aimDirIdx == 2) {
+                    selfPosY in macroPlan.tankRectMinY..macroPlan.tankRectMaxY
+                } else {
+                    selfPosX in macroPlan.tankRectMinX..macroPlan.tankRectMaxX
+                }
+
+            if (atStandCell) {
+                if (!obs.selfIsTank || aimDirIdx !in 0..3) {
+                    macroPlan.setIdle(urgent = selfOnHazard)
+                    lastPlanAtMs = Long.MIN_VALUE / 4
+                } else if (!obs.selfCanPlaceBombNow) {
+                    val muzzleDwellRemMs = computeOwnMuzzleDwellRemMs(obs, selfRow, selfCol)
+                    if (muzzleDwellRemMs > 0 && obs.selfActiveBombs < obs.selfBombCapacity && !selfOnHazard &&
+                        (strictlyInSubRect || (facingAligned && inOrthSubBand))
+                    ) {
+                        // 连射 90ms 炮口驻留期：原地锁定炮管朝向等待前发离膛，严防回落巡航归轨把刚对准的炮口翻反
+                        chosenDir = -1
+                        shouldPlaceBomb = false
+                    } else {
+                        macroPlan.setIdle(urgent = selfOnHazard)
+                        lastPlanAtMs = Long.MIN_VALUE / 4
+                    }
+                } else if (facingAligned && (strictlyInSubRect || inOrthSubBand)) {
+                    // 情况 A：炮口朝向已对准 -> 当帧 move = NONE + placeBomb = true 零像素位移精准发射，下一帧立即切回撤离/机动；
+                    // 若刚在单帧转向后跨过发射轴预留前缘（strictlyInSubRect == false 但仍在 standCell 与正交免伤带内），直接按滞回放行发射
+                    if (tankPlanner.verifyImmediateFireExecution(
+                            obs = obs,
+                            hazard = hazard,
+                            simHazard = simHazard,
+                            navigator = navigator,
+                            selfCell = selfCell,
+                            selfPosX = selfPosX,
+                            selfPosY = selfPosY,
+                            selfRemSubPx = selfRemSubPx,
+                            speedLevel = speedLevel,
+                            stepMs = stepMs,
+                            canPassBox = canPassBox,
+                            invulnEndMs = invulnEndMs,
+                            aimDirIdx = aimDirIdx,
+                            moveOnFireFrame = false,
+                            allyCells = allyCells,
+                            allyPosX = allyPosX,
+                            allyPosY = allyPosY,
+                            allyTrapped = allyTrapped,
+                            allyCount = allyCount,
+                        )
+                    ) {
+                        chosenDir = -1
+                        shouldPlaceBomb = true
+                        pendingTankFireSimHazardActive = true
+                        macroPlan.setRailWaypoints(
+                            firstDir = tankPlanner.outVerifyEscapeDir,
+                            firstWp = tankPlanner.outVerifyEscapeWp1,
+                            secondWp = tankPlanner.outVerifyEscapeWp2,
+                            goal = tankPlanner.outVerifyEscapeGoal,
+                            urgent = true,
+                        )
+                        lastPlanAtMs = Long.MIN_VALUE / 4
+                    } else if (strictlyInSubRect) {
+                        macroPlan.setIdle(urgent = true)
+                        lastPlanAtMs = Long.MIN_VALUE / 4
+                    }
+                } else if (!facingAligned && strictlyInSubRect) {
+                    // 情况 B：炮口尚未对准 -> 先检查沿 aimDir 迈步 1 帧（33ms 标准帧 + 45ms 抖动帧）是否仍留在 standCell 内；
+                    // - 同帧转射（placeBomb = true）当帧已先完成发泡并立即切入撤离，只需 staysInStandCell + verifyImmediateFireExecution；
+                    // - 纯转向帧（placeBomb = false）需留待下一帧进情况 A 发射，额外要求 staysInOrthSubBand 且转向落点可发射。
+                    turnStepCursor33.set(selfPosX, selfPosY, selfRemSubPx)
+                    hazard.stepKinematics(turnStepCursor33, aimDir, speedLevel, 33L, 0, canPassBox)
+                    wakeupCursor.set(selfPosX, selfPosY, selfRemSubPx)
+                    hazard.stepKinematics(wakeupCursor, aimDir, speedLevel, 45L, 0, canPassBox)
+
+                    val staysInStandCell =
+                        SimConfig.pixelToGridRow(turnStepCursor33.posY, rows) == selfRow &&
+                            SimConfig.pixelToGridCol(turnStepCursor33.posX, cols) == selfCol &&
+                            SimConfig.pixelToGridRow(wakeupCursor.posY, rows) == selfRow &&
+                            SimConfig.pixelToGridCol(wakeupCursor.posX, cols) == selfCol
+                    val staysInOrthSubBand = !macroPlan.tankUseSubCellRect ||
+                        if (aimDirIdx == 0 || aimDirIdx == 2) {
+                            turnStepCursor33.posY in macroPlan.tankRectMinY..macroPlan.tankRectMaxY &&
+                                wakeupCursor.posY in macroPlan.tankRectMinY..macroPlan.tankRectMaxY
+                        } else {
+                            turnStepCursor33.posX in macroPlan.tankRectMinX..macroPlan.tankRectMaxX &&
+                                wakeupCursor.posX in macroPlan.tankRectMinX..macroPlan.tankRectMaxX
+                        }
+
+                    val canSameFrameTurnAndFire = staysInStandCell &&
+                        tankPlanner.verifyImmediateFireExecution(
+                            obs = obs,
+                            hazard = hazard,
+                            simHazard = simHazard,
+                            navigator = navigator,
+                            selfCell = selfCell,
+                            selfPosX = selfPosX,
+                            selfPosY = selfPosY,
+                            selfRemSubPx = selfRemSubPx,
+                            speedLevel = speedLevel,
+                            stepMs = stepMs,
+                            canPassBox = canPassBox,
+                            invulnEndMs = invulnEndMs,
+                            aimDirIdx = aimDirIdx,
+                            moveOnFireFrame = true,
+                            allyCells = allyCells,
+                            allyPosX = allyPosX,
+                            allyPosY = allyPosY,
+                            allyTrapped = allyTrapped,
+                            allyCount = allyCount,
+                        )
+                    if (canSameFrameTurnAndFire) {
+                        chosenDir = aimDirIdx
+                        shouldPlaceBomb = true
+                        pendingTankFireSimHazardActive = true
+                        macroPlan.setRailWaypoints(
+                            firstDir = tankPlanner.outVerifyEscapeDir,
+                            firstWp = tankPlanner.outVerifyEscapeWp1,
+                            secondWp = tankPlanner.outVerifyEscapeWp2,
+                            goal = tankPlanner.outVerifyEscapeGoal,
+                            urgent = true,
+                        )
+                        lastPlanAtMs = Long.MIN_VALUE / 4
+                    } else {
+                        val turnSafe = (invulnEndMs > KinematicSafetyShield.IMMINENT_VETO_MS ||
+                            !hazard.isHitboxUnsafeMsRange(
+                                wakeupCursor.posX, wakeupCursor.posY, max(0, invulnEndMs), KinematicSafetyShield.IMMINENT_VETO_MS,
+                            )) &&
+                            (invulnEndMs > 135 ||
+                                !hazard.isHitboxUnsafeMsRange(turnStepCursor33.posX, turnStepCursor33.posY, max(0, invulnEndMs), 135))
+
+                        if (turnSafe && staysInStandCell && staysInOrthSubBand &&
+                            tankPlanner.verifyImmediateFireExecution(
+                                obs = obs,
+                                hazard = hazard,
+                                simHazard = simHazard,
+                                navigator = navigator,
+                                selfCell = selfCell,
+                                selfPosX = turnStepCursor33.posX,
+                                selfPosY = turnStepCursor33.posY,
+                                selfRemSubPx = 0L,
+                                speedLevel = speedLevel,
+                                stepMs = stepMs,
+                                canPassBox = canPassBox,
+                                invulnEndMs = max(0, invulnEndMs - 33),
+                                aimDirIdx = aimDirIdx,
+                                moveOnFireFrame = false,
+                                allyCells = allyCells,
+                                allyPosX = allyPosX,
+                                allyPosY = allyPosY,
+                                allyTrapped = allyTrapped,
+                                allyCount = allyCount,
+                            )
+                        ) {
+                            chosenDir = aimDirIdx
+                            shouldPlaceBomb = false
+                        } else if (!staysInStandCell || !staysInOrthSubBand) {
+                            // 刚贴边跨入 standCell 时若单帧转向会退回邻格或滑出正交半身带，先向站位中心深化一步留足转向余量
+                            val inwardDir = findSafeInwardStepForTankTurn(
+                                rows = rows,
+                                cols = cols,
+                                selfRow = selfRow,
+                                selfCol = selfCol,
+                                selfPosX = selfPosX,
+                                selfPosY = selfPosY,
+                                selfRemSubPx = selfRemSubPx,
+                                speedLevel = speedLevel,
+                                canPassBox = canPassBox,
+                                invulnEndMs = invulnEndMs,
+                                postTurnX = wakeupCursor.posX,
+                                postTurnY = wakeupCursor.posY,
+                            )
+                            if (inwardDir in 0..3) {
+                                chosenDir = inwardDir
+                                shouldPlaceBomb = false
+                            } else {
+                                macroPlan.setIdle(urgent = true)
+                                lastPlanAtMs = Long.MIN_VALUE / 4
+                            }
+                        } else {
+                            macroPlan.setIdle(urgent = true)
+                            lastPlanAtMs = Long.MIN_VALUE / 4
+                        }
+                    }
+                }
+            }
+        }
+
+        // 发射飞镖或坦克开炮的当帧，用预演后的 simHazard 复核运动学安全护盾，防止同帧步入刚狙爆/射钉瞬爆的水柱
+        val execHazard = if ((pendingDartSimHazardActive && shouldUseActiveItem && activeItemDirIdx in 0..3) ||
+            (pendingTankFireSimHazardActive && shouldPlaceBomb)
+        ) {
+            simHazard
+        } else {
+            hazard
         }
 
         // 2) Phase 3 近场运动学微树控制器（在亚格危险邻域及 <=72px 受困目标救援/补刀时精细接管）
@@ -424,6 +663,7 @@ class TacticalBotBrain(
                 enemyPosY = enemyPosY,
                 enemyTrapped = enemyTrapped,
                 enemyCount = enemyCount,
+                fallbackRailDir = chosenDir,
             )
         ) {
             val mpcDir = mpcController.solveNearFieldDir(
@@ -447,6 +687,10 @@ class TacticalBotBrain(
                 enemyTrappedRemMs = enemyTrappedRemMs,
                 enemyCount = enemyCount,
                 fallbackRailDir = chosenDir,
+                forbidKick = forbidKickNow,
+                selfSlotId = obs.selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
             val effectiveSandwichBlock = activeSandwichBlockMask and sandwichBlockMask
             val mpcBlocked = !selfUrgentDanger && mpcDir in 0..3 && (
@@ -534,9 +778,37 @@ class TacticalBotBrain(
             proposedPlaceBomb = shouldPlaceBomb,
             alreadyUsingActiveItem = shouldUseActiveItem,
             allowIntentionalHitAtCell = allowHitCell,
+            forbidKick = forbidKickNow,
+            allowedKickBombId = allowedKickBombId,
+            allowedKickDirIdx = allowedKickDirIdx,
         )
+        // 若安全护盾否决了坦克反事实开炮，本帧实际并未产生新炮弹：必须切回真实 hazard 重滤移动指令，杜绝为躲避“未发射的假想泡”产生回拉翻转抽搐
+        if (pendingTankFireSimHazardActive && !safetyShield.outPlaceBomb) {
+            pendingTankFireSimHazardActive = false
+            macroPlan.setIdle(urgent = selfOnHazard)
+            safetyShield.filter(
+                obs = obs,
+                hazard = hazard,
+                selfRow = selfRow,
+                selfCol = selfCol,
+                selfPosX = selfPosX,
+                selfPosY = selfPosY,
+                selfRemSubPx = selfRemSubPx,
+                speedLevel = speedLevel,
+                canPassBox = canPassBox,
+                invulnEndMs = invulnEndMs,
+                proposedDirIdx = -1,
+                proposedPlaceBomb = false,
+                alreadyUsingActiveItem = shouldUseActiveItem,
+                allowIntentionalHitAtCell = allowHitCell,
+                forbidKick = forbidKickNow,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
+            )
+        }
         // 近端必爆撤离期（<= 900ms）内，若 MPC 覆盖了轨道方向却被安全护盾拦截成原地急停，回退再验一次轨道原方向避免白白停帧
         if (allowHitCell < 0 &&
+            !pendingTankFireSimHazardActive &&
             curFirstHitboxUnsafeMs <= KinematicSafetyShield.PULLBACK_TRIGGER_MS &&
             chosenDir != railDirBeforeMpc &&
             railDirBeforeMpc in 0..3 &&
@@ -544,7 +816,7 @@ class TacticalBotBrain(
         ) {
             safetyShield.filter(
                 obs = obs,
-                hazard = execHazard,
+                hazard = hazard,
                 selfRow = selfRow,
                 selfCol = selfCol,
                 selfPosX = selfPosX,
@@ -556,6 +828,9 @@ class TacticalBotBrain(
                 proposedDirIdx = railDirBeforeMpc,
                 proposedPlaceBomb = shouldPlaceBomb,
                 alreadyUsingActiveItem = shouldUseActiveItem,
+                forbidKick = forbidKickNow,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
         }
         chosenDir = safetyShield.outDirIdx
@@ -600,6 +875,8 @@ class TacticalBotBrain(
         sandwichBlockMask: Int,
         nowMs: Long,
     ) {
+        val prevTankStandCell = if (macroPlan.mode == MacroPlan.Mode.TANK_FIRE) macroPlan.tankFireStandCell else -1
+        val prevTankAimDir = if (macroPlan.mode == MacroPlan.Mode.TANK_FIRE) macroPlan.tankAimDirIdx else -1
         macroPlan.clearAll()
 
         val farmNeed = computeFarmNeed(obs)
@@ -630,9 +907,11 @@ class TacticalBotBrain(
         computeEnemyDistBfs(cols, cellCount)
         computeWalkCostDijkstra(hazard, cols, cellCount, allowBarbedWire = false)
         val separatedByBarrier = enemyCount > 0 && walkCost[selfCell] >= INF_WALK_COST
-        val allowWireWalk = separatedByBarrier &&
-            obs.selfActiveItemKind == ActiveItemKind.SPRING &&
-            obs.selfActiveItemCount > 0
+        isHighPriorityTankMap = tankPlanner.detectHighPriorityTankContext(obs, hazard, separatedByBarrier)
+        val allowWireWalk = separatedByBarrier && (
+            obs.selfIsTank ||
+                (obs.selfActiveItemKind == ActiveItemKind.SPRING && obs.selfActiveItemCount > 0)
+            )
         preferWireBreakout = allowWireWalk
         if (allowWireWalk) {
             computeWalkCostDijkstra(hazard, cols, cellCount, allowBarbedWire = true)
@@ -645,7 +924,26 @@ class TacticalBotBrain(
         val canPlaceBomb = obs.selfCanPlaceBombNow
         if (!selfUrgentDanger) {
             buildStaticScores(hazard, obs.selfSlotId, obs.selfBombPower, farmNeed, boxSupply, canPlaceBomb)
+            tankPlanner.applyTankTacticalFields(
+                obs = obs,
+                hazard = hazard,
+                cols = cols,
+                stepMs = stepMs,
+                canPassBox = canPassBox,
+                enemyCells = enemyCells,
+                enemyTrapped = enemyTrapped,
+                enemyCount = enemyCount,
+                allyCells = allyCells,
+                allySlotIds = allySlotIds,
+                allyTrapped = allyTrapped,
+                allyCount = allyCount,
+                untrappedAllyCount = untrappedAllyCount,
+                cellStaticScore = cellStaticScore,
+            )
         }
+
+        val selfForbidKick = obs.selfCanKick && !obs.selfIsRiding
+        val selfSlotId = obs.selfSlotId
 
         // 2) 连续时间 SIPP 基准寻路（含近场 32×15 同源运动学桥接；巡航期软屏蔽会走入单行道反夹杀的方向，无解时自动放开）
         var effectiveDangerMode = selfUrgentDanger
@@ -665,6 +963,8 @@ class TacticalBotBrain(
             startBlockedMask = blockMask,
             originEdgeBlockedMask = effectiveSandwichMask,
             activeDirectItems = activeDirectItems,
+            forbidKick = selfForbidKick,
+            selfSlotId = selfSlotId,
         )
         if (!baseFound && effectiveSandwichMask != 0) {
             effectiveSandwichMask = 0
@@ -681,6 +981,8 @@ class TacticalBotBrain(
                 startBlockedMask = blockMask,
                 originEdgeBlockedMask = 0,
                 activeDirectItems = activeDirectItems,
+                forbidKick = selfForbidKick,
+                selfSlotId = selfSlotId,
             )
         }
         // 已站在长引信水柱上但巡航跨线余量/避障下找不到永久安全落点时，立即升级为纯逃生模式重新寻路
@@ -700,6 +1002,8 @@ class TacticalBotBrain(
                 startBlockedMask = 0,
                 originEdgeBlockedMask = 0,
                 activeDirectItems = null,
+                forbidKick = selfForbidKick,
+                selfSlotId = selfSlotId,
             )
         }
         activeSandwichBlockMask = effectiveSandwichMask
@@ -708,13 +1012,30 @@ class TacticalBotBrain(
         val baseGoalArriveMs = if (baseFound) navigator.outBestArriveMs else Int.MAX_VALUE
         var chosenDir = if (baseFound) navigator.outBestDir else navigator.outFallbackDir
         if (baseFound) {
-            macroPlan.setRailWaypoints(
-                firstDir = navigator.outBestDir,
-                firstWp = navigator.outFirstWaypointCell,
-                secondWp = navigator.outSecondWaypointCell,
-                goal = navigator.outGoalCell,
-                urgent = effectiveDangerMode,
-            )
+            val holdSafeInPlace = navigator.outBestDir < 0 &&
+                navigator.outFirstWaypointCell == selfCell &&
+                navigator.outSecondWaypointCell < 0 &&
+                !hazard.isHitboxUnsafeEver(selfPosX, selfPosY, invulnEndMs) &&
+                (obs.selfIsTank || hazard.isCellUnsafeEver(selfCell))
+            if (holdSafeInPlace ||
+                (obs.selfIsTank && !effectiveDangerMode && !selfOnHazard &&
+                    navigator.outGoalCell == selfCell &&
+                    navigator.outFirstWaypointCell == selfCell &&
+                    navigator.outSecondWaypointCell < 0)
+            ) {
+                // 角色已处在原地永久安全亚格位（如半身免伤边沿等待邻火熄灭，或坦克安全驻留目标格）：
+                // 直接置 IDLE 输出 NONE，防止 RailMotionController 强行向格心归位踏入本格火焰或无故翻转坦克炮口。
+                macroPlan.setIdle(urgent = effectiveDangerMode)
+                chosenDir = -1
+            } else {
+                macroPlan.setRailWaypoints(
+                    firstDir = navigator.outBestDir,
+                    firstWp = navigator.outFirstWaypointCell,
+                    secondWp = navigator.outSecondWaypointCell,
+                    goal = navigator.outGoalCell,
+                    urgent = effectiveDangerMode,
+                )
+            }
         } else {
             macroPlan.setRailWaypoints(
                 firstDir = navigator.outFallbackDir,
@@ -755,6 +1076,35 @@ class TacticalBotBrain(
                 if (pushEscape in 0..3) {
                     chosenDir = pushEscape
                     macroPlan.setRailWaypoints(pushEscape, -1, -1, selfCell, urgent = true)
+                } else if (selfForbidKick && kickPlanner.planEmergencyEscapeKick(
+                        obs = obs,
+                        hazard = hazard,
+                        simHazard = simHazard,
+                        navigator = navigator,
+                        selfCell = selfCell,
+                        selfPosX = selfPosX,
+                        selfPosY = selfPosY,
+                        selfRemSubPx = selfRemSubPx,
+                        speedLevel = speedLevel,
+                        stepMs = stepMs,
+                        canPassBox = canPassBox,
+                        invulnEndMs = invulnEndMs,
+                        allyCells = allyCells,
+                        allyPosX = allyPosX,
+                        allyPosY = allyPosY,
+                        allyTrapped = allyTrapped,
+                        allyCount = allyCount,
+                    )
+                ) {
+                    chosenDir = kickPlanner.outFirstDir
+                    macroPlan.setKickBomb(
+                        firstDir = kickPlanner.outFirstDir,
+                        firstWp = kickPlanner.outFirstWaypointCell,
+                        standCell = kickPlanner.outStandCell,
+                        targetBombId = kickPlanner.outTargetBombId,
+                        kickDirIdx = kickPlanner.outKickDirIdx,
+                        urgent = true,
+                    )
                 }
             }
         }
@@ -803,6 +1153,8 @@ class TacticalBotBrain(
                     targetTrapped = filteredTrappedFlags,
                     targetTrappedRemMs = allyTrappedRemMs,
                     targetCount = allyCount,
+                    forbidKick = selfForbidKick,
+                    selfSlotId = selfSlotId,
                 )
             ) {
                 macroPlan.setTouchRect(
@@ -844,6 +1196,8 @@ class TacticalBotBrain(
                         targetTrapped = filteredTrappedFlags,
                         targetTrappedRemMs = enemyTrappedRemMs,
                         targetCount = enemyCount,
+                        forbidKick = selfForbidKick,
+                        selfSlotId = selfSlotId,
                     )
                 ) {
                     macroPlan.setTouchRect(
@@ -887,9 +1241,73 @@ class TacticalBotBrain(
             }
         }
 
-        // 5) 放泡反事实前瞻（必须从当前真实像素位姿通过 SIPP 运动学桥接验证 100% 可安全撤离）
+        // 5) 放泡反事实前瞻（坦克走双模态远程炮击/射钉早爆/贴障落泡 + 移位开炮统一规划；非坦克走脚下放泡 + 5.5 移位放泡）
         val walkCostBefore = walkCost[selfCell]
-        if (!urgentAction && !selfOnHazard && canPlaceBomb && hazard.bombAtCell[selfCell] < 0) {
+        var placedCombatValue = 0
+        if (obs.selfIsTank) {
+            val muzzleDwellRemMs = computeOwnMuzzleDwellRemMs(obs, selfRow, selfCol)
+            val canPlanDuringDwell = muzzleDwellRemMs > 0 && obs.selfActiveBombs < obs.selfBombCapacity
+            if (!urgentAction && !selfOnHazard && (canPlaceBomb || canPlanDuringDwell)) {
+                val tankNavSalt = if (untrappedAllyCount > 0) (selfTeamRank and 3) else -1
+                val tankDangerCrowd = if (untrappedAllyCount > 0) dangerCrowdPenalty else null
+                if (tankPlanner.planTankFireOrMove(
+                        obs = obs,
+                        hazard = hazard,
+                        simHazard = simHazard,
+                        navigator = navigator,
+                        macroPlan = macroPlan,
+                        selfCell = selfCell,
+                        selfPosX = selfPosX,
+                        selfPosY = selfPosY,
+                        selfRemSubPx = selfRemSubPx,
+                        speedLevel = speedLevel,
+                        stepMs = stepMs,
+                        canPassBox = canPassBox,
+                        invulnEndMs = invulnEndMs,
+                        farmNeed = farmNeed,
+                        blockMask = blockMask,
+                        separatedByBarrier = separatedByBarrier,
+                        walkCostBefore = walkCostBefore,
+                        distToEnemy = distToEnemy,
+                        rawItemValue = rawItemValue,
+                        directItemValue = directItemValue,
+                        baseGoalCell = baseGoalCell,
+                        baseGoalArriveMs = baseGoalArriveMs,
+                        enemyCells = enemyCells,
+                        enemyTrapped = enemyTrapped,
+                        enemySpeedLevel = enemySpeedLevel,
+                        enemyCount = enemyCount,
+                        allyCells = allyCells,
+                        allySlotIds = allySlotIds,
+                        allyPosX = allyPosX,
+                        allyPosY = allyPosY,
+                        allyTrapped = allyTrapped,
+                        allyCount = allyCount,
+                        untrappedAllyCount = untrappedAllyCount,
+                        allyCrowdPenalty = allyCrowdPenalty,
+                        dangerCrowdPenalty = tankDangerCrowd,
+                        navDirSalt = tankNavSalt,
+                        bombKillTrapScore = params.bombKillTrapScore,
+                        bombCornerScore = params.bombCornerScore,
+                        bombCompressPerCell = params.bombCompressPerCell,
+                        bombDirectHitScore = params.bombDirectHitScore,
+                        bombChainSurpriseScore = params.bombChainSurpriseScore,
+                        bombBoxBaseScore = params.bombBoxBaseScore,
+                        muzzleDwellRemMs = muzzleDwellRemMs,
+                        prevStandCell = prevTankStandCell,
+                        prevAimDirIdx = prevTankAimDir,
+                    )
+                ) {
+                    chosenDir = macroPlan.preferredFirstDir
+                } else if (canPlanDuringDwell &&
+                    !(baseGoalCell >= 0 && baseGoalCell != selfCell && directItemValue[baseGoalCell] >= 1_200)
+                ) {
+                    // 90ms 炮口驻留空窗内尚有余弹且无高优近距拾取目标：保持阵位与炮管朝向等待离膛
+                    macroPlan.setIdle(urgent = false)
+                    chosenDir = -1
+                }
+            }
+        } else if (!urgentAction && !selfOnHazard && canPlaceBomb && hazard.bombAtCell[selfCell] < 0) {
             val fuseMs = (obs.bombFuseMs.toInt() - 150).coerceAtLeast(350)
             val fullHorizonMs = (fuseMs + obs.flameWindowMs.toInt() + 100).coerceAtMost(BotHazardModel.MAX_HORIZON_MS)
             val tacticalHorizonMs = min(fullHorizonMs, 1_800)
@@ -985,6 +1403,8 @@ class TacticalBotBrain(
                         avoidOverwrite = if (hasAvoidOverwriteItems) avoidOverwriteItem else null,
                         dangerCrowdPenalty = activeDangerCrowd,
                         dirOrderSalt = -1,
+                        forbidKick = selfForbidKick,
+                        selfSlotId = selfSlotId,
                     )
                     if (selfCanEscape) {
                         val escapeDir = navigator.outBestDir
@@ -1021,10 +1441,13 @@ class TacticalBotBrain(
                         var chainSurprises = 0
                         var minEnemyAfter = Int.MAX_VALUE
                         var closestEnemyIdx = -1
+                        var minEnemyManh = INF_DIST
 
                         for (i in 0 until enemyCount) {
                             if (enemyTrapped[i]) continue
                             val eCell = enemyCells[i]
+                            val eManh = abs(eCell / cols - selfRow) + abs(eCell % cols - selfCol)
+                            if (eManh < minEnemyManh) minEnemyManh = eManh
                             val after = navigator.countReachableSafeArea(
                                 simHazard, eCell, enemySpeedLevel[i], tacticalHorizonMs,
                             )
@@ -1034,7 +1457,9 @@ class TacticalBotBrain(
                             }
                             val before = enemyReachBefore[i]
                             val delta = (before - after).coerceAtLeast(0)
-                            compressCells += delta
+                            if (untrappedAllyCount == 0 || eManh <= obs.selfBombPower + 3 || after <= 3) {
+                                compressCells += delta
+                            }
                             if (before > 0 && after == 0) {
                                 killTraps++
                             } else if (delta > 0 && after <= 3) {
@@ -1045,6 +1470,26 @@ class TacticalBotBrain(
                             }
                             if (hasAcceleratedChainHit(hazard, simHazard, eCell)) {
                                 chainSurprises++
+                            }
+                        }
+
+                        var pocketsTeammate = false
+                        if (untrappedAllyCount > 0 && killTraps == 0 && directHits == 0 && chainSurprises == 0) {
+                            for (a in 0 until allyCount) {
+                                if (allyTrapped[a]) continue
+                                val aCell = allyCells[a]
+                                val allyAfter = navigator.countReachableSafeArea(
+                                    simHazard, aCell, DEFAULT_ALLY_SPEED_LEVEL, tacticalHorizonMs,
+                                )
+                                if (allyAfter <= 2) {
+                                    val allyBefore = navigator.countReachableSafeArea(
+                                        hazard, aCell, DEFAULT_ALLY_SPEED_LEVEL, tacticalHorizonMs,
+                                    )
+                                    if (allyBefore >= 4) {
+                                        pocketsTeammate = true
+                                        break
+                                    }
+                                }
                             }
                         }
 
@@ -1130,7 +1575,8 @@ class TacticalBotBrain(
                         val allowItemProtect = if (eDistSelf <= 5) combatValue == 0 else combatValue < params.bombDirectHitScore
                         val protectItem = allowItemProtect && (burnsHighValueItem || deferForNearHighValueItem)
 
-                        if (totalBombScore >= minThreshold && !protectItem) {
+                        if (!pocketsTeammate && totalBombScore >= minThreshold && !protectItem) {
+                            placedCombatValue = combatValue
                             macroPlan.pendingPlaceBomb = true
                             macroPlan.setRailWaypoints(
                                 firstDir = escapeDir,
@@ -1146,12 +1592,81 @@ class TacticalBotBrain(
             }
         }
 
-        // 5.5) 移动-再放泡规划（Move-Then-Bomb）
+        // 5.2) 敌方坦克连射主动半身卡位截停反制（含截停生效瞬间沿正交退路一步侧撤，不抢占紧急救人/补刀或高价值直接杀伤泡）
+        if (!obs.selfIsTank && !urgentAction && !selfUrgentDanger &&
+            tankPlanner.pollActiveBodyBlockExit(
+                obs = obs,
+                hazard = hazard,
+                macroPlan = macroPlan,
+                selfCell = selfCell,
+                selfPosX = selfPosX,
+                selfPosY = selfPosY,
+                canPassBox = canPassBox,
+                invulnEndMs = invulnEndMs,
+            )
+        ) {
+            macroPlan.pendingPlaceBomb = false
+            urgentAction = true
+            chosenDir = macroPlan.preferredFirstDir
+        } else if (!obs.selfIsTank && !urgentAction &&
+            (!selfOnHazard || tankPlanner.hasActiveBodyBlock()) &&
+            placedCombatValue < params.bombCornerScore
+        ) {
+            val rushingNearTank = baseGoalCell >= 0 &&
+                directItemValue[baseGoalCell] >= 4_000 &&
+                baseGoalArriveMs <= stepMs * 3
+            if (!rushingNearTank && tankPlanner.planEnemyTankBodyBlock(
+                    obs = obs,
+                    hazard = hazard,
+                    simHazard = simHazard,
+                    navigator = navigator,
+                    macroPlan = macroPlan,
+                    selfCell = selfCell,
+                    selfPosX = selfPosX,
+                    selfPosY = selfPosY,
+                    selfRemSubPx = selfRemSubPx,
+                    speedLevel = speedLevel,
+                    stepMs = stepMs,
+                    canPassBox = canPassBox,
+                    invulnEndMs = invulnEndMs,
+                    blockMask = blockMask,
+                    forbidKick = selfForbidKick,
+                    allyCells = allyCells,
+                    allySlotIds = allySlotIds,
+                    allyPosX = allyPosX,
+                    allyPosY = allyPosY,
+                    allyTrapped = allyTrapped,
+                    allyCount = allyCount,
+                    untrappedAllyCount = untrappedAllyCount,
+                )
+            ) {
+                macroPlan.pendingPlaceBomb = false
+                urgentAction = true
+                chosenDir = macroPlan.preferredFirstDir
+            }
+        }
+
+        // 5.4) 阶段三主动战术踢泡预留入口（默认关闭，仅在 params.enableActiveBombKick 开启时生效）
+        if (params.enableActiveBombKick && !obs.selfIsTank && !urgentAction && !selfOnHazard && !macroPlan.pendingPlaceBomb) {
+            if (kickPlanner.planActiveTacticalKick(obs, true, hazard, simHazard, navigator, selfCell)) {
+                macroPlan.setKickBomb(
+                    firstDir = kickPlanner.outFirstDir,
+                    firstWp = kickPlanner.outFirstWaypointCell,
+                    standCell = kickPlanner.outStandCell,
+                    targetBombId = kickPlanner.outTargetBombId,
+                    kickDirIdx = kickPlanner.outKickDirIdx,
+                    urgent = false,
+                )
+                chosenDir = kickPlanner.outFirstDir
+            }
+        }
+
+        // 5.5) 移动-再放泡规划（Move-Then-Bomb，非坦克模式）
         val sealedNeedBreakout = distToEnemy[selfCell] == INF_DIST &&
             obs.selfActiveBombs == 0 &&
             itemField[selfCell] == 0
         val allowBoxBreakout = distToEnemy[selfCell] == INF_DIST || farmNeed >= 0.15f
-        if (!urgentAction && !selfOnHazard && canPlaceBomb && !macroPlan.pendingPlaceBomb && allowBoxBreakout &&
+        if (!obs.selfIsTank && !urgentAction && !selfOnHazard && canPlaceBomb && !macroPlan.pendingPlaceBomb && allowBoxBreakout &&
             (chosenDir < 0 || sealedNeedBreakout)
         ) {
             if (planMoveToBombSite(
@@ -1169,6 +1684,7 @@ class TacticalBotBrain(
                     walkCostBefore = walkCostBefore,
                     allowBarbedWire = allowWireWalk,
                     separatedByBarrier = separatedByBarrier,
+                    forbidKick = selfForbidKick,
                 )
             ) {
                 chosenDir = macroPlan.preferredFirstDir
@@ -1177,7 +1693,9 @@ class TacticalBotBrain(
 
         // 5.6) 主动推可移动箱子规划
         val hasOpenPathToEnemy = distToEnemy[selfCell] < INF_DIST
-        if (!urgentAction && !selfOnHazard && !macroPlan.pendingPlaceBomb && !canPassBox && hazard.movableBoxCount > 0) {
+        if (!urgentAction && !selfOnHazard && !macroPlan.pendingPlaceBomb && macroPlan.mode != MacroPlan.Mode.TANK_FIRE &&
+            !canPassBox && hazard.movableBoxCount > 0
+        ) {
             var hasTrappedTarget = false
             for (a in 0 until allyCount) {
                 if (allyTrapped[a]) { hasTrappedTarget = true; break }
@@ -1273,6 +1791,7 @@ class TacticalBotBrain(
 
             if (!macroPlan.pendingUseActiveItem && !urgentAction &&
                 (!macroPlan.pendingPlaceBomb || separatedByBarrier) &&
+                macroPlan.mode != MacroPlan.Mode.TANK_FIRE &&
                 obs.selfActiveItemKind == ActiveItemKind.SPRING && obs.selfActiveItemCount > 0
             ) {
                 val springFound = activePlanner.planStrategicSpringCrossing(
@@ -1331,6 +1850,7 @@ class TacticalBotBrain(
         walkCostBefore: Int,
         allowBarbedWire: Boolean,
         separatedByBarrier: Boolean,
+        forbidKick: Boolean,
     ): Boolean {
         val cols = hazard.cols
         val cellCount = hazard.cellCount
@@ -1357,6 +1877,8 @@ class TacticalBotBrain(
             startBlockedMask = blockMask,
             avoidOverwrite = if (hasAvoidOverwriteItems) avoidOverwriteItem else null,
             dirOrderSalt = navDirSalt,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
         )
         if (standCnt == 0) return false
 
@@ -1492,6 +2014,8 @@ class TacticalBotBrain(
                 avoidOverwrite = if (hasAvoidOverwriteItems) avoidOverwriteItem else null,
                 dangerCrowdPenalty = activeDangerCrowd,
                 dirOrderSalt = -1,
+                forbidKick = forbidKick,
+                selfSlotId = selfSlotId,
             )
             if (!selfCanEscape) continue
             val escapeFreedom = navigator.outBestEscapeDirs
@@ -1561,6 +2085,7 @@ class TacticalBotBrain(
         cellStaticScore = IntArray(cellCount)
         allyCrowdPenalty = IntArray(cellCount)
         dangerCrowdPenalty = IntArray(cellCount)
+        leadChokeBlocked = BooleanArray(cellCount)
         bfsQueue = IntArray(cellCount)
         bfsInQueue = BooleanArray(cellCount)
         enemyBfsDist = IntArray(cellCount)
@@ -1616,7 +2141,9 @@ class TacticalBotBrain(
         val heldKind = obs.selfActiveItemKind
         val heldCount = obs.selfActiveItemCount
         val groundKind = BattleAttrCatalog.activeItemKind(itemType)
-        if (separatedByBarrier && heldKind == ActiveItemKind.SPRING && heldCount > 0 &&
+        val isTankItem = cat == BattleItemCategory.VEHICLE &&
+            BattleAttrCatalog.shipSpecForItem(itemType)?.isTank == true
+        if (!isTankItem && separatedByBarrier && heldKind == ActiveItemKind.SPRING && heldCount > 0 &&
             ((BattleAttrCatalog.isPocketActiveItem(itemType) && groundKind != ActiveItemKind.SPRING) ||
                 cat == BattleItemCategory.VEHICLE)
         ) {
@@ -1674,7 +2201,9 @@ class TacticalBotBrain(
                 if (obs.selfIsRiding) return 0
                 val ship = BattleAttrCatalog.shipSpecForItem(itemType)
                 if (ship == null) 1400
-                else {
+                else if (ship.isTank) {
+                    if (isHighPriorityTankMap) 5_200 else 4_200
+                } else {
                     val shipPx = BattleAttrCatalog.speedLevelToPxPerSec(ship.speedLevel)
                     when {
                         ship.canPassBox -> 2500
@@ -1710,8 +2239,8 @@ class TacticalBotBrain(
                 heldKind == ActiveItemKind.DART && heldCount < 3 -> 450
                 else -> 250
             }
-            BattleItemCategory.KICK -> if (!obs.selfCanKick) 1100 else 0
-            BattleItemCategory.PUNCH -> if (!obs.selfCanPunch) 950 else 0
+            BattleItemCategory.KICK -> if (!obs.selfCanKick) (if (obs.selfIsTank) 350 else 1100) else 0
+            BattleItemCategory.PUNCH -> if (!obs.selfCanPunch) (if (obs.selfIsTank) 300 else 950) else 0
             BattleItemCategory.SPECIAL -> if (heldKind in SUPPORTED_ACTIVE_KINDS && heldCount > 0) 0 else 400
             BattleItemCategory.LUCCI,
             BattleItemCategory.OTHER -> 0
@@ -1752,7 +2281,10 @@ class TacticalBotBrain(
             val cat = obs.groundItemCategoryAt(i)
             val itemType = obs.groundItemTypeAt(i)
             val groundKind = BattleAttrCatalog.activeItemKind(itemType)
-            val overwritesCriticalSpring = separatedByBarrier && heldKind == ActiveItemKind.SPRING && heldCount > 0 &&
+            val isTankItem = cat == BattleItemCategory.VEHICLE &&
+                BattleAttrCatalog.shipSpecForItem(itemType)?.isTank == true
+            val overwritesCriticalSpring = !isTankItem &&
+                separatedByBarrier && heldKind == ActiveItemKind.SPRING && heldCount > 0 &&
                 ((BattleAttrCatalog.isPocketActiveItem(itemType) && groundKind != ActiveItemKind.SPRING) ||
                     cat == BattleItemCategory.VEHICLE)
             val overwritesWithUnsupported = heldKind in SUPPORTED_ACTIVE_KINDS && heldCount > 0 &&
@@ -1773,6 +2305,7 @@ class TacticalBotBrain(
                 var closerAllyDist = INF_DIST
                 for (a in 0 until allyCount) {
                     if (allyTrapped[a] || allyCannotEatItem[a]) continue
+                    if (cat == BattleItemCategory.VEHICLE && obs.slotIsRiding(allySlotIds[a])) continue
                     val ac = allyCells[a]
                     val dAlly = abs(r - ac / cols) + abs(c - ac % cols)
                     val allyPriority = dAlly < selfManh || (dAlly == selfManh && allySlotIds[a] < selfSlotId)
@@ -1785,6 +2318,9 @@ class TacticalBotBrain(
                         closerAllyDist <= 2 && selfManh > closerAllyDist -> (value * 20) / 100
                         closerAllyDist <= 2 -> (value * 30) / 100
                         else -> (value * 40) / 100
+                    }
+                    if (cat == BattleItemCategory.VEHICLE) {
+                        value = min(value, 350)
                     }
                 }
             }
@@ -2131,6 +2667,8 @@ class TacticalBotBrain(
         startBlockedMask: Int,
         originEdgeBlockedMask: Int,
         activeDirectItems: IntArray?,
+        forbidKick: Boolean,
+        selfSlotId: Int,
     ): Boolean {
         val staticScores = if (!inDangerMode) cellStaticScore else null
         val activeFirstDirPen = when {
@@ -2169,6 +2707,8 @@ class TacticalBotBrain(
             firstDirPenalty = activeFirstDirPen,
             dangerCrowdPenalty = activeDangerCrowd,
             dirOrderSalt = navDirSalt,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
         )
         if (found || !hasAvoidOverwriteItems) return found
         return navigator.searchTacticalOrEscape(
@@ -2200,6 +2740,8 @@ class TacticalBotBrain(
             firstDirPenalty = activeFirstDirPen,
             dangerCrowdPenalty = activeDangerCrowd,
             dirOrderSalt = navDirSalt,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
         )
     }
 
@@ -2450,6 +2992,7 @@ class TacticalBotBrain(
 
         allyCrowdPenalty.fill(0, 0, cellCount)
         dangerCrowdPenalty.fill(0, 0, cellCount)
+        leadChokeBlocked.fill(false, 0, cellCount)
         teamFirstDirPenalty.fill(0)
         dangerFirstDirPenalty.fill(0)
         if (untrappedAllyCount == 0) return
@@ -2592,6 +3135,68 @@ class TacticalBotBrain(
                 }
             }
 
+            // 单行道狭窄走廊分流：若前锋已深入或堵在 <=2 出路的单格宽隧道口（如 Cemetery04 左侧纵向窄巷），
+            // 为僚机标记该单格瓶颈为拥堵软阻断（引导 distToEnemy / walkCost 主动绕行侧翼炸箱包抄而非排队钻入同一死胡同）
+            if (isWingman && aCell != selfCell) {
+                val allyOpen = countOpenNeighbors(ar, ac, rows, cols)
+                if (allyOpen <= 2) {
+                    leadChokeBlocked[aCell] = true
+                    allyCrowdPenalty[aCell] += 1_100
+                    for (d0 in 0 until 4) {
+                        var cr = ar + BotHazardModel.DIR_DR[d0]
+                        var cc = ac + BotHazardModel.DIR_DC[d0]
+                        var prevR = ar
+                        var prevC = ac
+                        var steps = 0
+                        while (steps < 4 && cr in 0 until rows && cc in 0 until cols) {
+                            val cIdx = cr * cols + cc
+                            if (BotHazardModel.blocksMove(hazard.terrain[cIdx]) || hazard.terrain[cIdx] == BotHazardModel.TERRAIN_BOX) break
+                            if (countOpenNeighbors(cr, cc, rows, cols) > 2) {
+                                allyCrowdPenalty[cIdx] += 450
+                                break
+                            }
+                            if (cIdx != selfCell) leadChokeBlocked[cIdx] = true
+                            allyCrowdPenalty[cIdx] += 1_050 - steps * 150
+                            var nextR = -1
+                            var nextC = -1
+                            for (nd in 0 until 4) {
+                                val tr = cr + BotHazardModel.DIR_DR[nd]
+                                val tc = cc + BotHazardModel.DIR_DC[nd]
+                                if (tr == prevR && tc == prevC) continue
+                                if (tr !in 0 until rows || tc !in 0 until cols) continue
+                                val tIdx = tr * cols + tc
+                                if (!BotHazardModel.blocksMove(hazard.terrain[tIdx]) && hazard.terrain[tIdx] != BotHazardModel.TERRAIN_BOX) {
+                                    nextR = tr
+                                    nextC = tc
+                                    break
+                                }
+                            }
+                            prevR = cr
+                            prevC = cc
+                            cr = nextR
+                            cc = nextC
+                            steps++
+                            if (cr < 0) break
+                        }
+                    }
+                } else {
+                    for (d0 in 0 until 4) {
+                        val nr = ar + BotHazardModel.DIR_DR[d0]
+                        val nc = ac + BotHazardModel.DIR_DC[d0]
+                        if (nr !in 0 until rows || nc !in 0 until cols) continue
+                        val nIdx = nr * cols + nc
+                        if (nIdx == selfCell) continue
+                        if (!BotHazardModel.blocksMove(hazard.terrain[nIdx]) &&
+                            hazard.terrain[nIdx] != BotHazardModel.TERRAIN_BOX &&
+                            countOpenNeighbors(nr, nc, rows, cols) <= 2
+                        ) {
+                            leadChokeBlocked[nIdx] = true
+                            allyCrowdPenalty[nIdx] += 750
+                        }
+                    }
+                }
+            }
+
             val manhCells = abs(selfRow - ar) + abs(selfCol - ac)
             if (manhCells <= 2) hasCloseUntrappedAlly = true
             val ax = allyPosX[a]
@@ -2602,6 +3207,12 @@ class TacticalBotBrain(
                 manhCells * SimConfig.CELL_PX
             }
             if (manhCells == 0 || manhPx <= 38) {
+                // SIPP 的 WAIT_DIR_SENTINEL (firstDir = -1 -> index 4) 以远端目标格计分，未计入起点本格的 allyCrowdPenalty(1350)；
+                // 巡航期僚机与前锋重叠时必须对原地等待补齐排斥分，引导僚机退居相邻安全格保持纵深（唯一安全格时仍留在原地绝不踩火）
+                if (isWingman) {
+                    teamFirstDirPenalty[4] += 2_400
+                    dangerFirstDirPenalty[4] += 180
+                }
                 if (isWingman && aDir in 0..3) {
                     teamFirstDirPenalty[aDir] += 720
                     dangerFirstDirPenalty[aDir] += 110
@@ -2610,7 +3221,7 @@ class TacticalBotBrain(
                     val nonPrefPerp = if ((selfTeamRank and 1) == 1) perpB else perpA
                     teamFirstDirPenalty[nonPrefPerp] += 55
                 } else if (aDir < 0) {
-                    // 同格同时静止（如开局同点重叠或同躲一格）：按奇偶槽位对 左/上 vs 右/下 施加互补偏置，第 0 帧即反向散开
+                    // 按奇偶槽位对 左/上 vs 右/下 施加互补偏置，第 0 帧即反向散开
                     if ((selfTeamRank and 1) == 0) {
                         teamFirstDirPenalty[2] += 110
                         teamFirstDirPenalty[3] += 110
@@ -2633,9 +3244,41 @@ class TacticalBotBrain(
                 teamFirstDirPenalty[dirToAlly] += if (isWingman) 380 else 140
                 if (isWingman && aDir == dirToAlly) {
                     teamFirstDirPenalty[dirToAlly] += 220
+                } else if (isWingman && aDir < 0) {
+                    // 若前锋正静止停在单行道泡前/箱前死袋（除我方所在格外当前无其他可通行安全出路），僚机留在后一格驻守，严禁挤入同一格叠罗汉
+                    var allyOtherOpenSafeExits = 0
+                    for (d in 0 until 4) {
+                        val nr = ar + BotHazardModel.DIR_DR[d]
+                        val nc = ac + BotHazardModel.DIR_DC[d]
+                        if (nr == selfRow && nc == selfCol) continue
+                        if (nr !in 0 until rows || nc !in 0 until cols) continue
+                        val nCell = nr * cols + nc
+                        if (hazard.isPassableAt(nCell, 0, canPassBox = false, avoidObstacles = true) &&
+                            !hazard.isCellUnsafeEver(nCell)
+                        ) {
+                            allyOtherOpenSafeExits++
+                        }
+                    }
+                    if (allyOtherOpenSafeExits == 0) {
+                        teamFirstDirPenalty[dirToAlly] += 2_200
+                    }
                 }
             }
         }
+    }
+
+    private fun countOpenNeighbors(r: Int, c: Int, rows: Int, cols: Int): Int {
+        var cnt = 0
+        for (d in 0 until 4) {
+            val nr = r + BotHazardModel.DIR_DR[d]
+            val nc = c + BotHazardModel.DIR_DC[d]
+            if (nr !in 0 until rows || nc !in 0 until cols) continue
+            val t = hazard.terrain[nr * cols + nc]
+            if (!BotHazardModel.blocksMove(t) && t != BotHazardModel.TERRAIN_BOX) {
+                cnt++
+            }
+        }
+        return cnt
     }
 
     private fun isBoxSiteClaimedByAlly(r: Int, c: Int, selfManh: Int, selfSlotId: Int, cols: Int): Boolean {
@@ -2797,6 +3440,12 @@ class TacticalBotBrain(
                 injectDeferred()
             }
             val cur = bfsQueue[head++]
+            if (untrappedAllyCount > 0 && leadChokeBlocked[cur]) {
+                if (head == tail && !deferredInjected) {
+                    injectDeferred()
+                }
+                continue
+            }
             val nd = distToEnemy[cur] + 1
             val r = cur / cols
             val c = cur % cols
@@ -2846,11 +3495,12 @@ class TacticalBotBrain(
             }
             if (u < 0) break
             walkVisited[u] = true
-            val stepCost = when {
+            val baseCost = when {
                 g.terrain[u] == BotHazardModel.TERRAIN_BARBED_WIRE -> 6
                 g.terrain[u] == BotHazardModel.TERRAIN_BOX && g.boxDestroyMs[u] == BotHazardModel.INF_TIME -> 4
                 else -> 1
             }
+            val stepCost = if (untrappedAllyCount > 0 && leadChokeBlocked[u]) baseCost + 10 else baseCost
             val r = u / cols
             val c = u % cols
             val cand = best + stepCost
@@ -3120,6 +3770,7 @@ class TacticalBotBrain(
      * 感知当前坐骑速度为龟速（`<= 3`，覆盖慢乌龟 / 破飞艇 / 慢章鱼 / 轨道车等）且慢于下马后的步行速度时，触发主动炸坐骑下马。
      */
     private fun shouldDismountSlowVehicle(obs: BattleObservationView): Boolean {
+        if (obs.selfIsTank) return false
         if (!params.enableSlowVehicleSelfBlast) return false
         if (!obs.selfIsRiding) return false
         if (obs.selfRideAnimLockRemainingMs > 0L) return false
@@ -3432,6 +4083,118 @@ class TacticalBotBrain(
         }
 
         return true
+    }
+
+    /**
+     * 检查坦克当前所在逻辑格 `(selfRow, selfCol)` 是否仅因刚发射的待离膛炮泡（`pendingLaunch`，约 90ms）短暂占格：
+     * - 若存在任何非 `pendingLaunch` 静止泡，返回 `0`；
+     * - 若仅存在待离膛炮泡，返回剩余驻留毫秒（`>= 1`），供连射期间保持阵位/朝向及预规划下一发炮弹。
+     */
+    private fun computeOwnMuzzleDwellRemMs(
+        obs: BattleObservationView,
+        selfRow: Int,
+        selfCol: Int,
+    ): Int {
+        if (!obs.selfIsTank) return 0
+        var maxRem = 0
+        for (i in 0 until obs.bombCount) {
+            if (obs.bombRowAt(i) != selfRow || obs.bombColAt(i) != selfCol) continue
+            if (!obs.bombIsPendingLaunchAt(i)) return 0
+            val rem = obs.bombPendingLaunchRemainingMsAt(i).coerceIn(1L, BotHazardModel.MAX_HORIZON_MS.toLong()).toInt()
+            if (rem > maxRem) maxRem = rem
+        }
+        return maxRem
+    }
+
+    /**
+     * 当坦克刚贴边跨入 `standCell`、单帧转向 `aimDir` 会因步长或拐角滑移跨出 `standCell` / 半身安全带时，
+     * 选出一步向站位中心（或半身框中心）安全深化的方向，留出单帧转向像素余量。
+     */
+    private fun findSafeInwardStepForTankTurn(
+        rows: Int,
+        cols: Int,
+        selfRow: Int,
+        selfCol: Int,
+        selfPosX: Int,
+        selfPosY: Int,
+        selfRemSubPx: Long,
+        speedLevel: Int,
+        canPassBox: Boolean,
+        invulnEndMs: Int,
+        postTurnX: Int,
+        postTurnY: Int,
+    ): Int {
+        val maxBoardX = (cols - 1) * SimConfig.CELL_PX
+        val maxBoardY = rows * SimConfig.CELL_PX - 1
+        val cellMinX = (selfCol * SimConfig.CELL_PX - 20).coerceAtLeast(SimConfig.MIN_POS_X)
+        val cellMaxX = (selfCol * SimConfig.CELL_PX + 19).coerceAtMost(maxBoardX)
+        val cellMinY = (selfRow * SimConfig.CELL_PX + 19).coerceAtLeast(SimConfig.MIN_POS_Y)
+        val cellMaxY = (selfRow * SimConfig.CELL_PX + 58).coerceAtMost(maxBoardY)
+
+        val allowMinX = if (macroPlan.tankUseSubCellRect && macroPlan.tankAimDirIdx != 0 && macroPlan.tankAimDirIdx != 2) {
+            max(cellMinX, macroPlan.tankRectMinX)
+        } else {
+            cellMinX
+        }
+        val allowMaxX = if (macroPlan.tankUseSubCellRect && macroPlan.tankAimDirIdx != 0 && macroPlan.tankAimDirIdx != 2) {
+            min(cellMaxX, macroPlan.tankRectMaxX)
+        } else {
+            cellMaxX
+        }
+        val allowMinY = if (macroPlan.tankUseSubCellRect && (macroPlan.tankAimDirIdx == 0 || macroPlan.tankAimDirIdx == 2)) {
+            max(cellMinY, macroPlan.tankRectMinY)
+        } else {
+            cellMinY
+        }
+        val allowMaxY = if (macroPlan.tankUseSubCellRect && (macroPlan.tankAimDirIdx == 0 || macroPlan.tankAimDirIdx == 2)) {
+            min(cellMaxY, macroPlan.tankRectMaxY)
+        } else {
+            cellMaxY
+        }
+
+        // 严格朝越界反方向推进（如转向拐角滑移使 postTurnY < allowMinY 则向下深化，postTurnX > allowMaxX 则向左深化）
+        val overX = when {
+            postTurnX < allowMinX -> allowMinX - postTurnX // > 0 => need RIGHT (2)
+            postTurnX > allowMaxX -> allowMaxX - postTurnX // < 0 => need LEFT (0)
+            else -> 0
+        }
+        val overY = when {
+            postTurnY < allowMinY -> allowMinY - postTurnY // > 0 => need DOWN (3)
+            postTurnY > allowMaxY -> allowMaxY - postTurnY // < 0 => need UP (1)
+            else -> 0
+        }
+        val dirX = if (overX < 0) 0 else if (overX > 0) 2 else -1
+        val dirY = if (overY < 0) 1 else if (overY > 0) 3 else -1
+        val firstDir = if (abs(overX) >= abs(overY)) dirX else dirY
+        val secondDir = if (abs(overX) >= abs(overY)) dirY else dirX
+
+        for (attempt in 0..1) {
+            val cand = if (attempt == 0) firstDir else secondDir
+            if (cand !in 0..3) continue
+            val dirEnum = BotHazardModel.DIR_ENUMS[cand]
+            turnStepCursor33.set(selfPosX, selfPosY, selfRemSubPx)
+            hazard.stepKinematics(turnStepCursor33, dirEnum, speedLevel, 33L, 0, canPassBox)
+            if (!turnStepCursor33.moved) continue
+
+            wakeupCursor.set(selfPosX, selfPosY, selfRemSubPx)
+            hazard.stepKinematics(wakeupCursor, dirEnum, speedLevel, 45L, 0, canPassBox)
+
+            val staysInBounds =
+                turnStepCursor33.posX in allowMinX..allowMaxX &&
+                    turnStepCursor33.posY in allowMinY..allowMaxY &&
+                    wakeupCursor.posX in allowMinX..allowMaxX &&
+                    wakeupCursor.posY in allowMinY..allowMaxY
+            if (!staysInBounds) continue
+
+            val safe = (invulnEndMs > KinematicSafetyShield.IMMINENT_VETO_MS ||
+                !hazard.isHitboxUnsafeMsRange(
+                    wakeupCursor.posX, wakeupCursor.posY, max(0, invulnEndMs), KinematicSafetyShield.IMMINENT_VETO_MS,
+                )) &&
+                (invulnEndMs > 135 ||
+                    !hazard.isHitboxUnsafeMsRange(turnStepCursor33.posX, turnStepCursor33.posY, max(0, invulnEndMs), 135))
+            if (safe) return cand
+        }
+        return -1
     }
 
     companion object {

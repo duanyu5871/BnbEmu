@@ -1,7 +1,9 @@
 package bnbemu.server.bot
 
 import bnbemu.data.ActiveItemKind
+import bnbemu.data.BattleAttrCatalog
 import bnbemu.data.BattleItemCategory
+import bnbemu.data.TileDirMask
 import bnbemu.data.TileKind
 import bnbemu.domain.CharacterType
 import bnbemu.domain.MAX_SESSION_SLOTS
@@ -79,9 +81,27 @@ interface BattleObservationView {
     /** 持续顶住可移动箱子触发推动所需蓄力时长（ms）。 */
     val boxPushHoldMs: Long get() = 180L
 
+    /** 踢泡与坦克炮泡共享的起手驻留延时（ms）。 */
+    val bombKickDelayMs: Long get() = SimConfig.DEFAULT_BOMB_KICK_DELAY_MS
+
+    /** 飞/踢水泡落地后的默认续命引信（ms）。 */
+    val defaultLandingFuseMs: Long get() = 2_000L
+
+    /** 发射型水泡（坦克炮泡）落地激活延时（ms）。 */
+    val launchedBombActivationDelayMs: Long get() = SimConfig.DEFAULT_LAUNCHED_BOMB_ACTIVATION_DELAY_MS
+
     fun inBounds(row: Int, col: Int): Boolean = row in 0 until boardRows && col in 0 until boardCols
 
     fun tileKindAt(row: Int, col: Int): TileKind
+
+    /** 4-bit 角色移动方向通行掩码（[TileDirMask]）。 */
+    fun moveMaskAt(row: Int, col: Int): Int = TileDirMask.ALL
+
+    /** 4-bit 投射物/踢泡/飞镖方向通行掩码（[TileDirMask]）。 */
+    fun projectileMaskAt(row: Int, col: Int): Int = TileDirMask.ALL
+
+    /** 4-bit 水柱传播方向通行掩码（[TileDirMask]）。 */
+    fun flameMaskAt(row: Int, col: Int): Int = TileDirMask.ALL
 
     /** 可破坏方块当前剩余耐久（`0` 表示非可破坏格或越界；`>= 1` 表示尚需引爆次数）。 */
     fun tileHpAt(row: Int, col: Int): Int = if (isDestructible(row, col)) 1 else 0
@@ -191,6 +211,8 @@ interface BattleObservationView {
     fun slotSpeedPxPerSec(slotId: Int): Long
     fun slotIsRiding(slotId: Int): Boolean = false
     fun slotVehicleItemType(slotId: Int): Int = -1
+    fun slotIsTank(slotId: Int): Boolean =
+        slotIsRiding(slotId) && BattleAttrCatalog.shipSpecForItem(slotVehicleItemType(slotId))?.isTank == true
     fun slotCanPassBox(slotId: Int): Boolean = false
     fun slotCannotEatItem(slotId: Int): Boolean = false
     fun slotCanKick(slotId: Int): Boolean = false
@@ -227,6 +249,13 @@ interface BattleObservationView {
 
     /** 角色当前亚像素步进余数（分母为 `30ms`：`0..29`），供同源运动学 `SimKinematics` 精确预测下一帧步长。 */
     fun slotMoveRemainderSubPx(slotId: Int): Long = 0L
+
+    /** 槽位当前已触碰锁存、尚未起飞的待踢水泡 ID（`-1` 表示无待踢泡）。 */
+    fun slotPendingKickBombId(slotId: Int): Int = -1
+    fun slotPendingKickRow(slotId: Int): Int = -1
+    fun slotPendingKickCol(slotId: Int): Int = -1
+    fun slotPendingKickDir(slotId: Int): BotMoveDirection = BotMoveDirection.NONE
+    fun slotPendingKickRemainingMs(slotId: Int): Long = 0L
 
     /**
      * 计算指定槽位从 `(fromRow, fromCol)` 沿 `dir` 使用弹簧鞋可跨越的障碍格数（`1..3`，`0` 表示不可跳跃）。
@@ -277,6 +306,7 @@ interface BattleObservationView {
     val selfSpeedPxPerSec: Long get() = slotSpeedPxPerSec(selfSlotId)
     val selfIsRiding: Boolean get() = slotIsRiding(selfSlotId)
     val selfVehicleItemType: Int get() = slotVehicleItemType(selfSlotId)
+    val selfIsTank: Boolean get() = slotIsTank(selfSlotId)
     val selfCanPassBox: Boolean get() = slotCanPassBox(selfSlotId)
     val selfCannotEatItem: Boolean get() = slotCannotEatItem(selfSlotId)
     val selfCanKick: Boolean get() = slotCanKick(selfSlotId)
@@ -296,6 +326,11 @@ interface BattleObservationView {
     val selfTrappedRemainingMs: Long get() = slotTrappedRemainingMs(selfSlotId)
     val selfFacingDir: BotMoveDirection get() = slotFacingDir(selfSlotId)
     val selfMoveRemainderSubPx: Long get() = slotMoveRemainderSubPx(selfSlotId)
+    val selfPendingKickBombId: Int get() = slotPendingKickBombId(selfSlotId)
+    val selfPendingKickRow: Int get() = slotPendingKickRow(selfSlotId)
+    val selfPendingKickCol: Int get() = slotPendingKickCol(selfSlotId)
+    val selfPendingKickDir: BotMoveDirection get() = slotPendingKickDir(selfSlotId)
+    val selfPendingKickRemainingMs: Long get() = slotPendingKickRemainingMs(selfSlotId)
     val selfIsPoseOnFlame: Boolean get() = isPoseOnFlame(selfPosX, selfPosY)
     val selfCanUseNeedleNow: Boolean
         get() = selfHasSeat &&
@@ -329,7 +364,7 @@ interface BattleObservationView {
             selfRideAnimLockRemainingMs <= 0L &&
             selfActiveBombs < selfBombCapacity &&
             inBounds(selfGridRow, selfGridCol) &&
-            tileKindAt(selfGridRow, selfGridCol).walkable &&
+            (selfIsTank || tileKindAt(selfGridRow, selfGridCol).walkable) &&
             !hasBombAt(selfGridRow, selfGridCol)
 
     // ---- 活跃水泡零分配遍历 ----
@@ -344,6 +379,18 @@ interface BattleObservationView {
     fun bombIsRemoteAt(index: Int): Boolean
     fun bombIsMovingAt(index: Int): Boolean = false
     fun bombLandingFuseMsAt(index: Int): Long = 2_000L
+
+    /** 水泡是否处于坦克炮口驻留待发射态（`pendingLaunchAtMs > 0`）。 */
+    fun bombIsPendingLaunchAt(index: Int): Boolean = false
+
+    /** 坦克待发射水泡距正式射出的剩余驻留毫秒（`0` 表示非待发射态）。 */
+    fun bombPendingLaunchRemainingMsAt(index: Int): Long = 0L
+
+    /** 坦克待发射水泡的发射方向（非待发射态返回 [BotMoveDirection.NONE]）。 */
+    fun bombPendingLaunchDirAt(index: Int): BotMoveDirection = BotMoveDirection.NONE
+
+    /** 发射型/滑行水泡距落地激活（恢复可被连锁引爆）的剩余毫秒（`0` 表示已激活，期间免疫波次连锁引爆）。 */
+    fun bombActivateRemainingMsAt(index: Int): Long = 0L
 
     // ---- 飞行中飞镖零分配遍历 ----
 

@@ -30,20 +30,24 @@
 │   ├── model/BotHazardModel   1ms 连续安全时间窗    │ │  (详见附录 A)      │
 │   ├── nav/BotSippNavigator   运动学桥接 + SIPP     │ └───────────────────┘
 │   ├── planner/TacticalBoxPushPlanner    推箱规划   │
-│   └── planner/TacticalActiveItemPlanner 主动道具   │
+│   ├── planner/TacticalActiveItemPlanner 主动道具   │
+│   ├── planner/TacticalBombKickPlanner   踢泡兜底   │
+│   └── planner/TacticalTankPlanner       坦克与反制 │
 │                  │ 产出结构化 MacroPlan            │
-│                  ▼ (RAIL / TOUCH_RECT / PUSH_BOX)  │
+│                  ▼ (RAIL/TOUCH_RECT/PUSH/KICK/TANK)│
 │  [30Hz 每帧必跑执行与安全层]                        │
 │   ├── control/RailMotionController   格心轨道追踪  │
+│   ├── 30Hz TANK_FIRE 转向对准与零位移发射微状态机   │
 │   ├── control/NearFieldMpcController 近场微树 MPC  │
 │   ├── 巡航防抖阻尼（仅非紧迫安全态生效）             │
 │   └── control/KinematicSafetyShield  零信任护盾    │
 └───────────────────────────────▲───────────────────┘
-                                │ 零装箱读取数组 + 同源像素步进
+                                │ 零装箱读取数组 + 同源像素/轨迹纯函数
 ┌───────────────────────────────┴─────────────────────────────────────────┐
-│ 权威仿真与共用运动学内核 (server/sim/)                                    │
-│   BattleSimulation ──► SimBoard (地形/多耐久箱/火焰/道具/陷阱/铁丝网)     │
-│   SimKinematics + SimKinematicCursor (inline 纯函数，与 Bot 像素级同源)   │
+│ 权威仿真与共用物理内核 (server/sim/)                                      │
+│   BattleSimulation ──► SimBoard (地形/多耐久箱/火焰/道具/陷阱/铁丝网/钉子) │
+│   SimKinematics (step + forEachSweepKickCandidate，与 Bot 像素级同源)     │
+│   SimBombTrajectory (traceSlideEnd/resolveSlide/钉子截断/滑行耗时纯函数)  │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -51,19 +55,22 @@
 
 | 模块 | 职责概要 |
 |---|---|
-| `SimKinematics` | `BattleSimulation` 与新版 Bot 共用的权威像素运动学纯函数与游标 `SimKinematicCursor` |
+| `SimKinematics` | `BattleSimulation` 与新版 Bot 共用的权威像素运动学纯函数、踢泡前缘扫掠判定 `forEachSweepKickCandidate` 与游标 `SimKinematicCursor` |
+| `SimBombTrajectory` | `BattleSimulation` 与新版 Bot 共用的水泡滑行/发射落点、铁丝网穿透回退、固定钉子截断及帧级耗时纯函数与游标 `SimSlideResult` |
 | `BotContracts` | `BotBrain`、`BattleObservationView`、`BotBattleIntent`、`BotMoveDirection` 与 `BotBrainRegistry` |
 | `BotDriver` | 在线房间与对局调度桥接 `BotBattleRunner` |
 | `DummyBotBrain` | `dummy`：协议冒烟与基础靶子极简大脑 |
-| `TacticalBotBrain` | `tactical`：双频分层编排器、势场构建、放泡/连环泡/移动放泡评估与参数类 `TacticalParams` |
-| `model/BotHazardModel` | 1ms 连续时间危险模型、两阶段同波次连锁模拟、安全时间窗表与临界时刻 `32×15` 受火判定 |
-| `nav/BotSippNavigator` | 近场同源运动学桥接 + 远场连续时间安全时间窗寻路（SIPP）统一查询引擎 |
+| `TacticalBotBrain` | `tactical`：双频分层编排器、势场构建、坦克/踢泡/放泡调度与参数类 `TacticalParams` |
+| `model/BotHazardModel` | 1ms 连续时间危险模型、双物理占格窗、待发射/待踢泡轨迹推演、`bombChainableFromMs` 未激活免连锁门控与 `32×15` 受火判定 |
+| `nav/BotSippNavigator` | 近场同源运动学桥接（含防误踢剪枝与泡前提前刹停） + 远场连续时间安全时间窗寻路（SIPP）统一查询引擎 |
 | `planner/TacticalActiveItemPlanner` | 自救针、护盾、飞镖狙爆与弹簧鞋（绝境跳逃 / 战略跨网）规划器 |
 | `planner/TacticalBoxPushPlanner` | 可移动箱子破局/救援/避险推箱规划器，输出结构化推箱站位与方向 |
-| `control/MacroPlan` | 15Hz 规划层与 30Hz 执行层之间的复用宏动作契约 |
-| `control/RailMotionController` | 30Hz 格心轨道追踪器、跨航点衔接、推箱精确对正与亚格碰触框收敛 |
-| `control/NearFieldMpcController` | Phase 3 事件驱动近场滚动时域运动学树搜索控制器（Kinematic MPC） |
-| `control/KinematicSafetyShield` | 每帧最终不可绕过的零信任前向运动学安全护盾与绝境护盾兜底 |
+| `planner/TacticalBombKickPlanner` | 绝境无解保命破例踢泡兜底（阶段一）及全图按能力驱动的主动战术踢泡扩展入口（阶段三预留） |
+| `planner/TacticalTankPlanner` | 跨网炮线势场、双模态坦克进攻（远程炮击/连射/半身射钉早爆 + 0 格贴障落泡）、敌坦威胁场与主动半身卡位截停反制 |
+| `control/MacroPlan` | 15Hz 规划层与 30Hz 执行层之间的复用宏动作契约（`IDLE / RAIL_WAYPOINTS / TOUCH_RECT / PUSH_BOX / SELF_BLAST / KICK_BOMB / TANK_FIRE`） |
+| `control/RailMotionController` | 30Hz 格心轨道追踪器、贴泡前提前刹停/换轴防误踢、推箱/踢泡/坦克亚格半身对正与碰触框收敛 |
+| `control/NearFieldMpcController` | Phase 3 事件驱动近场滚动时域运动学树搜索控制器（含非意图踢泡前 1 帧截断） |
+| `control/KinematicSafetyShield` | 每帧最终不可绕过的零信任前向运动学安全护盾（含非意图踢泡重罚拦截、坦克开炮朝向完整性硬锁与绝境护盾兜底） |
 | `legacy/` | 冻结的历史实现（`basic`、`tactical_legacy` 及其依赖的 `BotSpaceTimeGrid` 等 6 个文件），禁止改动逻辑 |
 
 ### 1.2 新旧架构核心差异
@@ -97,12 +104,12 @@
   - `useActiveItem: Boolean`
   - `activeItemDir: BotMoveDirection`（飞镖/弹簧鞋等方向型道具的目标方向；`NONE` 时回退至 `move` 或当前朝向）
 - **核心只读观测视图 `BattleObservationView`**：
-  - **时序配置**：`bombFuseMs`、`flameWindowMs` 透传 `SimConfig`，消除硬编码。
+  - **时序配置**：`bombFuseMs`、`flameWindowMs`、`boxPushHoldMs`、`bombKickDelayMs`（`90ms`）、`defaultLandingFuseMs`、`launchedBombActivationDelayMs` 透传 `SimConfig`，消除硬编码。
   - **火焰与危险**：`dangerAt(r, c)`、`flameRemainingMsAt(r, c)`（`> 0 ⇔ isCellOnFlame`）与 `selfIsPoseOnFlame`。
-  - **地形与交互物**：`tileKindAt`、`tileHpAt`、`obstacleTypeAt`（地雷/香蕉皮/图钉等）、`isPassableForSlot`、可移动箱子与铁丝网障碍状态。
-  - **槽位属性与上限**：`slotBombCapacity/Max`、`slotBombPower/Max`、`slotSpeedLevel/Max`、`slotCanPassBox`、`slotCannotEatItem`、`slotCanKick/Punch/HasShield/NeedleCount` 与装备中的主动道具类型/数量。
-  - **实时计时与动作可用态**：`selfMoveRemainderSubPx`、`slotInvulnRemainingMs`、`slotTrappedRemainingMs`、`selfIsSpringJumping`、`selfRideAnimLockRemainingMs`、`selfCanPlaceBombNow`，以及 `selfCanUseNeedleNow`、`selfCanUseShieldNow`、`selfCanUseDartNow`。
-  - **水泡扩展态**：`bombIsMovingAt`（滑行泡按 `remainingMs + landingFuseMs` 估算）、`bombLandingFuseMsAt`、`bombIsRemoteAt`（遥控泡保守按 `min(rem, 500ms)` 估算）。
+  - **地形、方向掩码与交互物**：`tileKindAt`、`tileHpAt`、`isPinTileAt`、`moveMaskAt/projectileMaskAt/flameMaskAt`（`TileDirMask`，精确区分可穿铁丝网与 `IceHouse00` 等实心变体）、`obstacleTypeAt`、`isPassableForSlot`、可移动箱子与碎裂动画剩余时长。
+  - **槽位属性、坦克态与待踢锁存**：`slotBombCapacity/Max`、`slotBombPower/Max`、`slotSpeedLevel/Base/Max`、`slotIsRiding`、`slotIsTank/selfIsTank`、`slotCanPassBox`、`slotCannotEatItem`、`slotCanKick/Punch/HasShield/NeedleCount`、`slotPendingKickBombId/Row/Col/Dir/RemainingMs` 及装备中的主动道具类型/数量。
+  - **实时计时与动作可用态**：`selfMoveRemainderSubPx`、`slotInvulnRemainingMs`、`slotTrappedRemainingMs`、`selfIsSpringJumping`、`selfRideAnimLockRemainingMs`、`selfCanPlaceBombNow`（对齐坦克远程炮口无泡可发射语义），以及 `selfCanUseNeedleNow`、`selfCanUseShieldNow`、`selfCanUseDartNow`。
+  - **水泡扩展态**：`bombIsMovingAt`、`bombLandingFuseMsAt`、`bombIsRemoteAt`、`bombIsPendingLaunchAt/RemainingMsAt/DirAt`（坦克 `90ms` 炮口驻留待发射态）以及 `bombActivateRemainingMsAt`（发射泡飞行与落地未激活免连锁剩余毫秒）。
 
 ---
 
@@ -192,11 +199,40 @@
    - 当 `curFirstUnsafeMs > 900` 时原地 `NONE` 享有 `+50L` 稳定加分，避免安全等待期无意义扭动；当所有回拉方向均会提前踩火时回落至 `NONE (-1)` 原地急停。
 4. **MPC 拦截回退与绝境开盾**：在 `TacticalBotBrain` 中，当 `curFirstHitboxUnsafeMs <= 900` 且 MPC 覆盖了有效 `railDirBeforeMpc` 却被护盾拦截为 `NONE` 时，会以 `railDirBeforeMpc` 再过滤一次，避免撤离窗口白白停帧。若最终最优动作在 `0..110ms` 内仍必然受火且持有可用护盾，立即置位 `outForceShield = true` 自动开盾保命。
 
+### 3.8 全图常驻防误踢四层护栏与绝境破例（阶段一）
+
+当角色具备踢泡能力且未骑乘（`obs.selfCanKick && !obs.selfIsRiding`，覆盖 `KICK` 鞋子与 `RED_DEVIL`）且未处于显式 `MacroPlan.Mode.KICK_BOMB` 时，全图常驻启用四层同源防误踢闭环：
+
+1. **同源前缘扫掠检测**：`SimKinematics.forEachSweepKickCandidate` 抽取权威仿真 `tryKickBombsOnMoveSweep` 的 `40×40` 前缘与 `15px` 内缩 `10×10` 中心盒折返前缘判定，`BotHazardModel.didStepTriggerUnintendedKick` / `wouldStepTriggerUnintendedKick` 结合 `SimBombTrajectory` 仅在实际存在静止已激活且至少可滑出 `1` 格的水泡时判定触发。
+2. **四层协同防过冲压线误踢**：
+   - **`BotSippNavigator`**：防误踢开启时仅允许 `0px` 精确格心跳过入口桥接，逐帧剪除擦踢对角/邻格水泡的切角桥接，并在贴近目标格心最后一步因过冲撞泡时允许提前安全就位；
+   - **`RailMotionController`**：同时以 `33ms` 与 `45ms` 步长预检过冲压线风险——贴近可踢水泡前若存在正交 `secondWaypointCell` 立即提前换轴（衔接 `CA.exe` 原版拐角滑齐完成零误踢过弯），否则在泡前平滑输出 `NONE` 刹停；
+   - **`NearFieldMpcController`**：`KICK_BOMB / TANK_FIRE` 模式豁免接管，常规宏步展开遇到误踢前 1 帧精确截断；
+   - **`KinematicSafetyShield`**：`isDirectionSafeOnRollout` 拒绝直通放行一切单帧误踢动作，转入五动作滚动择优并扣除 `UNINTENDED_KICK_PENALTY = 1_800_000L`（确保任何安全移动与原地 `NONE` 均绝对优于误踢，而真绝境下误踢仍优于直接踩火）。
+3. **绝境无解破例踢泡求生（`TacticalBombKickPlanner`）**：当 `!baseFound && selfOnHazard` 且弹簧鞋与推箱逃生均无解时，扫描 `0..3` 步可达站位紧邻的可踢水泡（覆盖 `1×2 / 1×3` 死胡同外泡封门），在 `simHazard` 上推演踢出轨迹校验不坑队友且可打通永久安全路后，显式下发 `MacroPlan.Mode.KICK_BOMB` 破例踢泡脱困。同时预留 `TacticalParams.enableActiveBombKick`（默认 `false`）供阶段三扩展主动战术踢泡。
+
+### 3.9 坦克双模态战术、半身射钉与敌坦连射卡位反制（阶段二）
+
+1. **极高优先级抢坦、弹簧鞋共存与禁自炸下马**：
+   - `shouldDismountSlowVehicle` 对 `obs.selfIsTank` 硬豁免返回 `false`，严禁任何基础移速高于坦克的角色触发 `SELF_BLAST` 自炸脱坦；
+   - 铁丝网/隔断/钉子/敌坦环境下赋予未骑乘坦克 **`5,200`** 最高梯队估值（常规图 `4,200`），在隔断图豁免 `heldKind == SPRING` 归零与 `avoidOverwriteItem` 屏蔽（骑坦克不覆盖口袋弹簧鞋），并开启坦克跨铁丝网 `walkCost` 与炮线追瞄势场。
+2. **对齐真人的 30Hz `TANK_FIRE` 操控、连射驻留锁朝向与护盾同源开炮校验**：
+   - 到达发射位且朝向已对准（`selfFacingDir == aimDir`）时输出 **`move = NONE, placeBomb = true`** 零位移精准开火，下一帧立即切入撤离/机动；未对准时要求 `33ms/45ms` 迈步不跨出 `standCell`，在 `simHazard` 验证同帧转射可安全撤离时直接 `(move = aimDir, placeBomb = true)`，否则校验单帧转向落点可发射后再先转向（若贴边入格处转向会跨出 `standCell` 或半身带，自动先向格内深化一步留足余量）；
+   - **90ms 炮口驻留期阵位与朝向保持**：坦克发泡后存在 `bombKickDelayMs = 90ms` 待离膛窗口（期间 `selfCanPlaceBombNow == false`），`BotHazardModel` 通过 `extraPlaceAtMs1` 支持驻留期预规划下一发接力炮弹，且 30Hz 状态机在尚有余弹且安全时锁定 `move = NONE` 保持炮口朝向，消除“同帧转射偏轨 `+5px` ↔ 驻留期巡航归轨反拉 `-5px` 翻反朝向”的 4-tick 连射抽搐；
+   - **规划与 `KinematicSafetyShield` 同源开炮帧校验（`isTankFireFrameSafe`）**：`TacticalTankPlanner` 与安全护盾共享「1 帧静止/转射 + 后续 `900ms` 窗口直走或单次正交 L 形撤离（每步含 `+60ms` 抖动裕量）」零信任判据，消除近距射钉（`<= 900ms`）在开炮帧被护盾按“原地死站 10 帧”误拉回并撤炮的 30Hz 死循环；若护盾因真实突发近火否决了开炮，大脑立即切回真实 `hazard` 重滤移动，绝不为未发射的反事实假想泡产生回拉；
+   - `KinematicSafetyShield` 同时保留**坦克开炮帧朝向完整性硬锁**：一旦最终移动方向导致实际发射朝向偏离预期 `aimDir`，强制置 `outPlaceBomb = false`，杜绝把炮弹反向射入自家逃生通道。
+3. **双模态统一评估、对称门槛与亚格半身射钉（`TacticalTankPlanner`）**：
+   - 在当前格及 `1..6` 步安全可达站位上统一评估**模态一（远程炮击：跨网连射接力铺排、固定钉子 `< 450ms` 瞬爆狙杀 `+2,800`、撞钉提前引爆铺排泡 `+2,200`）**与**模态二（前方紧邻受阻 0 格退化原地落泡炸箱/封口）**；`!isSelfCell` 的最低门槛取 `max(240, cellSafetyThreshold)` 并叠加目标保持滞回与边缘入格归心兜底，消除跨格边界翻盘横跳；
+   - **半身利用**：当近距射击固定钉子导致发射格本身落入瞬爆水柱时，若正交侧邻格安全，自动按精确格界与 `< 320 px²` 面积边界构建留足 `45ms` 转向裕量的半身免伤框，并用 `SimKinematics` 实测对角墙拐角滑移下的可转向性（结合对准后发射轴滞回），实现零抽搐近钉无伤瞬狙。
+4. **敌方坦克威胁感知与主动半身卡位截停反制**：
+   - 被动场：对敌坦可触发的固定钉子瞬爆十字施加 `-1,400` 警戒惩罚，并对连射走廊死胡同末端降分；
+   - 主动卡位（`planEnemyTankBodyBlock`）：当敌坦沿跨网/长通道连射铺排时，步行 Bot 在通过「全程零钉子瞬爆、到站余量 `>= 1,400ms`、正交侧退路完备、`stoppedCell` 注入 `1,800ms` 保守假想泡后 100% 可侧撤」四大硬护栏后，利用 `TOUCH_RECT` 半身探入最前排（优先紧贴铁丝网后第 1 格将敌泡直接挡回敌方半场），一旦截停生效、受火余量 `<= 1,250ms` 或驻留满 `900ms` 立即侧撤。
+
 ---
 
 ## 4. 新版测试覆盖与实测 A/B 基准
 
-核心测试位于 TacticalBotRefactorAbTest.kt（10 项测试），配合 `BotAiComparisonTest`（12）、`BattleSimulationTest`（22）、`NormalPvpBotTest`（13）、`BotActiveItemTest`（11）、`BotPushMovableBoxTest`（9）、`BotWorldInteractionTest`（6）与 `HeadlessAndGymTest`（3），8 个套件共 **86/86** 通过。
+核心测试位于 `TacticalBotRefactorAbTest.kt`、`BotKickSafetyAndFoundationTest.kt`（阶段一同源轨迹/踢泡扫掠等价性、未激活发射泡时序、全图零误踢与 `1×2` 死胡同破例踢泡求生）与 `BotTankTacticsTest.kt`（阶段二隔网持弹簧抢坦与禁自炸、转向开炮与护盾朝向锁、双模态跨网连射/半身射钉/防自杀/贴障炸箱、敌坦连射主动半身卡位反制与坦克图组 A/B 对照），配合 `BotAiComparisonTest`、`BattleSimulationTest`、`NormalPvpBotTest`、`BotActiveItemTest`、`BotPushMovableBoxTest`、`BotWorldInteractionTest`、`TeammateDeconflictionTest`、`BotRideActionTest` 与 `HeadlessAndGymTest` 组成完整回归矩阵。
 
 
 ### 4.1 关键机制回归测试（`TacticalBotRefactorAbTest`）
@@ -216,10 +252,10 @@
 
 | 样本与模式 | 总局数 | 新版胜 : 旧版胜 : 平局 | 击杀比（新:旧） | 受困比（新:旧） | 吞吐 |
 |---|---:|---|---:|---:|---:|
-| 内置单测 1v1（4 种子） | 40 | `11 : 8 : 21` | `11 : 8` | `8 : 11` | 22,120 ticks/s |
-| 内置单测 2v2（4 种子） | 40 | `6 : 1 : 33` | `19 : 7` | `8 : 25` | 18,702 ticks/s |
-| 扩展对照 1v1（6 种子） | 60 | `16 : 11 : 33` | `16 : 11` | `11 : 16` | 50,102 ticks/s |
-| 扩展对照 2v2（6 种子） | 60 | `7 : 1 : 52` | `30 : 9` | `10 : 39` | 25,445 ticks/s |
+| 内置单测 1v1（4 种子） | 40 | `16 : 7 : 17` | `16 : 6` | `7 : 17` | 49,516 ticks/s |
+| 内置单测 2v2（4 种子） | 40 | `18 : 0 : 22` | `49 : 8` | `18 : 60` | 20,177 ticks/s |
+| 坦克图组 1v1（`Camp01/02/04/08`，3 种子换边） | 24 | `11 : 2 : 11` | — | — | 无头并发批跑 |
+| 坦克图组 2v2（`Camp01/02/04/08`，2 种子换边） | 16 | `9 : 0 : 7` | — | — | 无头并发批跑 |
 
 > 单测 1v1 的 8 场负局中有 4 场集中在 `Bula00`（`0:4:4`），为开局进入 `(4,1)` 死胡同放泡后被对手从 `(4,3)` 封口的确定性战术分支，属后续宏观开局评估优化项。
 
@@ -231,6 +267,7 @@
 4. **单方向安全护盾误杀多格 L 形撤离**：在 `curFirstUnsafeMs <= 900` 且需要“先同火线横移一格再拐弯脱险”时，旧版护盾有两个叠加缺陷：① 10 帧终态因拐角微调产生 `distToCenter` 扣分，且未对 `NONE` 对称计分，导致 `preferredDirIdx` 输给原地等待；② `curFirstUnsafeMs <= 330ms` 时，任何单方向直线推演命中脚下同一颗泡都被直接罚 `-500,000`，把还有转弯空间的 Bot 钉死在原地。改为仅重罚 `hitMs < curFirstUnsafeMs` 并提高同存活时长 `prefBonus` 至 `300L` 后根治。
 5. **MPC 拦截回退的生效窗口**：将“MPC 方向被护盾拦截为 `NONE` 后回退 `railDirBeforeMpc`”严格限定在 `curFirstHitboxUnsafeMs <= 900`；放宽到 `2,500ms+` 远端待机期会破坏安全等待稳定性并诱发高频反向抽搐。
 6. **勿在 `isDirectionSafeOnRollout` 硬拒 `!cursor.moved`**：顶住可移动箱子触发推动的当帧 `SimKinematics` 会返回 `moved = false`，因此 `!cursor.moved` 仅在滚动重选评分阶段淘汰，不能在直通放行阶段一刀切否决。
+7. **坦克近距开炮与护盾/驻留期/半身边界协同防抖**：① 近距射钉使反事实 `simHazard` 落入 `<= 900ms` 回拉窗时，护盾若把 `move = NONE, placeBomb = true` 当作“原地停留 10 帧”否决并回拉撤炮，下一帧在真实 `hazard` 上又转回对准，会触发 30Hz 逐帧鬼畜，必须由规划与护盾共用「1 帧开炮 + 后续撤离」判据并在撤炮时切回真实 `hazard`；② 连射 `90ms` 炮口驻留期内必须保持炮口朝向并带 `extraPlaceAtMs1 = muzzleDwellRemMs` 预规划，否则巡航归心会把刚对准的炮口翻反；③ 半身框转向预检必须调用真实 `SimKinematics`（计入斜邻墙 `tryAlignOrNudge` 滑移）并禁止贴边转向跨出 `standCell`。
 
 ---
 

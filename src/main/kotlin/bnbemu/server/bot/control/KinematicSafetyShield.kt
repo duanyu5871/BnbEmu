@@ -23,6 +23,8 @@ internal class KinematicSafetyShield {
 
     private val cursor = SimKinematicCursor()
     private val jitterCursor = SimKinematicCursor()
+    private val orthCursor = SimKinematicCursor()
+    private val tankSlideCheck = bnbemu.server.sim.SimSlideResult()
 
     var outDirIdx: Int = -1
         private set
@@ -46,19 +48,82 @@ internal class KinematicSafetyShield {
         proposedPlaceBomb: Boolean,
         alreadyUsingActiveItem: Boolean,
         allowIntentionalHitAtCell: Int = -1,
+        forbidKick: Boolean = false,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
+    ) {
+        filterInternal(
+            obs = obs,
+            hazard = hazard,
+            selfRow = selfRow,
+            selfCol = selfCol,
+            selfPosX = selfPosX,
+            selfPosY = selfPosY,
+            selfRemSubPx = selfRemSubPx,
+            speedLevel = speedLevel,
+            canPassBox = canPassBox,
+            invulnEndMs = invulnEndMs,
+            proposedDirIdx = proposedDirIdx,
+            proposedPlaceBomb = proposedPlaceBomb,
+            alreadyUsingActiveItem = alreadyUsingActiveItem,
+            allowIntentionalHitAtCell = allowIntentionalHitAtCell,
+            forbidKick = forbidKick,
+            allowedKickBombId = allowedKickBombId,
+            allowedKickDirIdx = allowedKickDirIdx,
+        )
+
+        // 坦克开炮帧朝向完整性硬锁：若护盾因避险改写了移动方向导致最终发射方向与规划预期不一致，强制取消开炮，严防炮弹反向射入自家逃生通道
+        if (obs.selfIsTank && outPlaceBomb) {
+            val facingIdx = BotHazardModel.dirToIndex(obs.selfFacingDir)
+            val expectedAimDir = if (proposedDirIdx in 0..3) proposedDirIdx else facingIdx
+            val finalAimDir = if (outDirIdx in 0..3) outDirIdx else facingIdx
+            if (finalAimDir != expectedAimDir) {
+                outPlaceBomb = false
+            }
+        }
+    }
+
+    private fun filterInternal(
+        obs: BattleObservationView,
+        hazard: BotHazardModel,
+        selfRow: Int,
+        selfCol: Int,
+        selfPosX: Int,
+        selfPosY: Int,
+        selfRemSubPx: Long,
+        speedLevel: Int,
+        canPassBox: Boolean,
+        invulnEndMs: Int,
+        proposedDirIdx: Int,
+        proposedPlaceBomb: Boolean,
+        alreadyUsingActiveItem: Boolean,
+        allowIntentionalHitAtCell: Int,
+        forbidKick: Boolean,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ) {
         outForceShield = false
         outPlaceBomb = proposedPlaceBomb
 
         val selfCell = selfRow * hazard.cols + selfCol
+        val selfSlotId = obs.selfSlotId
 
-        // 1) 放泡硬护栏：严禁在固定钉子格或当前活跃火焰格无保护落泡自杀
+        // 1) 放泡硬护栏：严禁在固定钉子格（除非坦克确能远程射离本格）或当前活跃火焰格无保护落泡自杀
         if (outPlaceBomb) {
             if (selfCell !in 0 until hazard.cellCount ||
-                (hazard.isPinTile[selfCell] && invulnEndMs < 650) ||
                 (hazard.cellFlameRemMs[selfCell] > 0 && invulnEndMs <= hazard.cellFlameRemMs[selfCell])
             ) {
                 outPlaceBomb = false
+            } else if (hazard.isPinTile[selfCell] && invulnEndMs < 650) {
+                if (!obs.selfIsTank) {
+                    outPlaceBomb = false
+                } else {
+                    val aimDir = if (proposedDirIdx in 0..3) BotHazardModel.DIR_ENUMS[proposedDirIdx] else obs.selfFacingDir
+                    hazard.resolveSlideAt(tankSlideCheck, selfRow, selfCol, aimDir, 0, excludeSlotId = selfSlotId)
+                    if (tankSlideCheck.farRow == selfRow && tankSlideCheck.farCol == selfCol) {
+                        outPlaceBomb = false
+                    }
+                }
             }
         }
 
@@ -72,6 +137,22 @@ internal class KinematicSafetyShield {
             val dirEnum = BotHazardModel.DIR_ENUMS[proposedDirIdx]
             cursor.set(selfPosX, selfPosY, selfRemSubPx)
             hazard.stepKinematics(cursor, dirEnum, speedLevel, NOMINAL_TICK_MS, 0, canPassBox)
+            if (forbidKick && hazard.didStepTriggerUnintendedKick(
+                    preX = selfPosX,
+                    preY = selfPosY,
+                    postX = cursor.posX,
+                    postY = cursor.posY,
+                    attemptedStepPx = cursor.attemptedStepPx,
+                    dir = dirEnum,
+                    timeMs = 0,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
+                )
+            ) {
+                outDirIdx = -1
+                return
+            }
             val nextR = bnbemu.server.sim.SimConfig.pixelToGridRow(cursor.posY, hazard.rows)
             val nextC = bnbemu.server.sim.SimConfig.pixelToGridCol(cursor.posX, hazard.cols)
             if (nextR * hazard.cols + nextC == allowIntentionalHitAtCell) {
@@ -84,6 +165,31 @@ internal class KinematicSafetyShield {
 
         val checkNow = max(0, invulnEndMs)
         val curOnFlameNow = invulnEndMs <= 0 && hazard.isHitboxUnsafeAtMs(selfPosX, selfPosY, 0)
+
+        // 1.8) 坦克开炮帧（1 帧静止瞄射或 1 帧同向转射 + 后续撤离）零信任校验：
+        //      避免用“原地死站 10 帧 / 朝弹道连冲 8 帧”误否决开炮帧并产生反事实回拉抽搐。
+        if (obs.selfIsTank && outPlaceBomb && !forbidKick) {
+            if (isTankFireFrameSafe(
+                    hazard = hazard,
+                    startPosX = selfPosX,
+                    startPosY = selfPosY,
+                    startRemSubPx = selfRemSubPx,
+                    proposedDirIdx = proposedDirIdx,
+                    speedLevel = speedLevel,
+                    canPassBox = canPassBox,
+                    invulnEndMs = invulnEndMs,
+                    cursor33 = cursor,
+                    cursor45 = jitterCursor,
+                    orthCursor = orthCursor,
+                    fireAtMs = 0,
+                )
+            ) {
+                outDirIdx = proposedDirIdx
+                return
+            }
+            outPlaceBomb = false
+        }
+
         val curFirstUnsafeMs = hazard.firstHitboxUnsafeMs(selfPosX, selfPosY, checkNow, BotHazardModel.MAX_HORIZON_MS)
 
         // 2) 快速放行：当前位姿未进入近端回拉阈值（> PULLBACK_TRIGGER_MS），且无移动指令
@@ -92,7 +198,7 @@ internal class KinematicSafetyShield {
             return
         }
 
-        // 3) 若有移动指令，先校验提出方向在单帧（33ms 标准帧 + 45ms 抖动帧）及短前瞻（3 帧 = 99ms）下是否安全
+        // 3) 若有移动指令，先校验提出方向在单帧（33ms 标准帧 + 45ms 抖动帧）及短前瞻（3 帧 = 99ms）下是否安全且无误踢
         var proposedSafe = false
         if (proposedDirIdx in 0..3) {
             proposedSafe = isDirectionSafeOnRollout(
@@ -106,6 +212,10 @@ internal class KinematicSafetyShield {
                 invulnEndMs = invulnEndMs,
                 curOnFlameNow = curOnFlameNow,
                 curFirstUnsafeMs = curFirstUnsafeMs,
+                forbidKick = forbidKick,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
         }
 
@@ -114,9 +224,12 @@ internal class KinematicSafetyShield {
             return
         }
 
-        // 4) 原方向不安全（或当前待机但脚底探入假安全带 curFirstUnsafeMs < INF_TIME）：
+        // 4) 原方向不安全或会触发非意图踢泡（或当前待机但脚底探入假安全带 curFirstUnsafeMs < INF_TIME）：
         //    对 5 个候选动作 (-1=NONE, 0=LEFT, 1=UP, 2=RIGHT, 3=DOWN) 执行 10 帧（330ms）同源运动学滚动择优
         val curArea = hazard.hitboxFlameAreaAtMs(selfPosX, selfPosY, 0)
+        val zeroGrazingEver = curFirstUnsafeMs == BotHazardModel.INF_TIME &&
+            curArea == 0 &&
+            !hazard.isHitboxUnsafeEver(selfPosX, selfPosY, checkNow, minArea = 1)
         var bestAct = -1
         var bestScore = Long.MIN_VALUE
         var bestFirstUnsafe = -1
@@ -134,7 +247,12 @@ internal class KinematicSafetyShield {
                 curOnFlameNow = curOnFlameNow,
                 curFirstUnsafeMs = curFirstUnsafeMs,
                 curArea = curArea,
+                zeroGrazingEver = zeroGrazingEver,
                 preferredDirIdx = proposedDirIdx,
+                forbidKick = forbidKick,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
             if (eval.score > bestScore) {
                 bestScore = eval.score
@@ -162,12 +280,31 @@ internal class KinematicSafetyShield {
         invulnEndMs: Int,
         curOnFlameNow: Boolean,
         curFirstUnsafeMs: Int,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): Boolean {
         val dirEnum = BotHazardModel.DIR_ENUMS[dirIdx]
 
-        // 校验 45ms 抖动上界单帧不一步踏入活跃/即爆火焰（覆盖在线 Netty tick 抖动 + 余数进位）
+        // 校验 45ms 抖动上界单帧不一步踏入活跃/即爆火焰，且不触发非意图踢泡
         jitterCursor.set(startPosX, startPosY, startRemSubPx)
         hazard.stepKinematics(jitterCursor, dirEnum, speedLevel, JITTER_TICK_MS, 0, canPassBox)
+        if (forbidKick && hazard.didStepTriggerUnintendedKick(
+                preX = startPosX,
+                preY = startPosY,
+                postX = jitterCursor.posX,
+                postY = jitterCursor.posY,
+                attemptedStepPx = jitterCursor.attemptedStepPx,
+                dir = dirEnum,
+                timeMs = 0,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
+            )
+        ) {
+            return false
+        }
         if (!curOnFlameNow) {
             val jCheckFrom = max(0, invulnEndMs)
             if (jCheckFrom <= IMMINENT_VETO_MS &&
@@ -184,7 +321,24 @@ internal class KinematicSafetyShield {
         var enteredNearHazardMs = BotHazardModel.INF_TIME
         var tick = 1
         while (tick <= lookaheadTicks) {
+            val preX = cursor.posX
+            val preY = cursor.posY
             hazard.stepKinematics(cursor, dirEnum, speedLevel, NOMINAL_TICK_MS, tMs, canPassBox)
+            if (tick == 1 && forbidKick && hazard.didStepTriggerUnintendedKick(
+                    preX = preX,
+                    preY = preY,
+                    postX = cursor.posX,
+                    postY = cursor.posY,
+                    attemptedStepPx = cursor.attemptedStepPx,
+                    dir = dirEnum,
+                    timeMs = tMs,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
+                )
+            ) {
+                return false
+            }
             val nextMs = tMs + NOMINAL_TICK_MS.toInt()
             val checkFrom = max(tMs, invulnEndMs)
             if (!curOnFlameNow && checkFrom <= nextMs + 90) {
@@ -192,8 +346,6 @@ internal class KinematicSafetyShield {
                     return false
                 }
             }
-            // 门控一致性：若当前仍在 >= PULLBACK_TRIGGER_MS 安全/长引信区，但迈出第一步就会落入下一帧会触发回拉的
-            // 近端必爆带（剩余 < PULLBACK_TRIGGER_MS），提前按同等 8 帧直线标准检验，避免“本帧放行→下帧拽回”高频抽搐
             if (tick == 1 && !curOnFlameNow && curFirstUnsafeMs >= PULLBACK_TRIGGER_MS) {
                 val nextTriggerLimit = nextMs + PULLBACK_TRIGGER_MS - 1
                 val step1Unsafe = hazard.firstHitboxUnsafeMs(
@@ -208,8 +360,6 @@ internal class KinematicSafetyShield {
             tick++
         }
 
-        // 若当前脚底已悬在近端即将引爆的假安全带上（curFirstUnsafeMs < PULLBACK_TRIGGER_MS），
-        // 或第一步就会踏入近端必爆带，要求沿 proposedDir 走完前瞻后必须已经脱离危险或延长存活窗口，否则触发回拉/门外拦截！
         val requiredAfterUnsafeMs = when {
             curFirstUnsafeMs < PULLBACK_TRIGGER_MS -> curFirstUnsafeMs
             enteredNearHazardMs != BotHazardModel.INF_TIME -> enteredNearHazardMs
@@ -242,10 +392,16 @@ internal class KinematicSafetyShield {
         curOnFlameNow: Boolean,
         curFirstUnsafeMs: Int,
         curArea: Int,
+        zeroGrazingEver: Boolean,
         preferredDirIdx: Int,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): RolloutEval {
         if (act < 0) {
             val s = when {
+                zeroGrazingEver -> 2_060_000L
                 curFirstUnsafeMs == BotHazardModel.INF_TIME -> 1_000_000L - curArea * 10L
                 curFirstUnsafeMs > PULLBACK_TRIGGER_MS -> curFirstUnsafeMs.toLong() * 100L + 50L
                 else -> curFirstUnsafeMs.toLong() * 100L - curArea * 10L
@@ -260,6 +416,18 @@ internal class KinematicSafetyShield {
         // 先测 45ms 抖动单步：若当前未着火而 45ms 单步会比原地更早踏入活跃/即爆火焰，严厉扣分淘汰
         jitterCursor.set(startPosX, startPosY, startRemSubPx)
         hazard.stepKinematics(jitterCursor, dirEnum, speedLevel, JITTER_TICK_MS, 0, canPassBox)
+        var triggersStep1Kick = forbidKick && hazard.didStepTriggerUnintendedKick(
+            preX = startPosX,
+            preY = startPosY,
+            postX = jitterCursor.posX,
+            postY = jitterCursor.posY,
+            attemptedStepPx = jitterCursor.attemptedStepPx,
+            dir = dirEnum,
+            timeMs = 0,
+            selfSlotId = selfSlotId,
+            allowedKickBombId = allowedKickBombId,
+            allowedKickDirIdx = allowedKickDirIdx,
+        )
         if (!curOnFlameNow && invulnEndMs <= 60) {
             val jHitMs = hazard.firstHitboxUnsafeMs(jitterCursor.posX, jitterCursor.posY, max(0, invulnEndMs), 60)
             if (jHitMs != BotHazardModel.INF_TIME && jHitMs < curFirstUnsafeMs) {
@@ -271,7 +439,22 @@ internal class KinematicSafetyShield {
 
         cursor.set(startPosX, startPosY, startRemSubPx)
         hazard.stepKinematics(cursor, dirEnum, speedLevel, NOMINAL_TICK_MS, 0, canPassBox)
-        if (!cursor.moved) {
+        if (forbidKick && !triggersStep1Kick && hazard.didStepTriggerUnintendedKick(
+                preX = startPosX,
+                preY = startPosY,
+                postX = cursor.posX,
+                postY = cursor.posY,
+                attemptedStepPx = cursor.attemptedStepPx,
+                dir = dirEnum,
+                timeMs = 0,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
+            )
+        ) {
+            triggersStep1Kick = true
+        }
+        if (!cursor.moved && !triggersStep1Kick) {
             evalScratch.score = -9_000_000L
             evalScratch.survivedUntilMs = 0
             return evalScratch
@@ -283,20 +466,39 @@ internal class KinematicSafetyShield {
         var clearedAtTick = -1
         var hitAtMs = BotHazardModel.INF_TIME
         for (tick in 1..ROLLOUT_TICKS) {
+            val preX = cursor.posX
+            val preY = cursor.posY
+            val preRem = cursor.moveRemainderSubPx
             hazard.stepKinematics(cursor, dirEnum, speedLevel, NOMINAL_TICK_MS, tMs, canPassBox)
+            if (tick >= 2 && forbidKick && !triggersStep1Kick && hazard.didStepTriggerUnintendedKick(
+                    preX = preX,
+                    preY = preY,
+                    postX = cursor.posX,
+                    postY = cursor.posY,
+                    attemptedStepPx = cursor.attemptedStepPx,
+                    dir = dirEnum,
+                    timeMs = tMs,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
+                )
+            ) {
+                // 后续帧在触碰水泡前刹停评估真实停驻安全度，既不阻断正常贴近也不假定可穿泡脱险
+                cursor.posX = preX
+                cursor.posY = preY
+                cursor.moveRemainderSubPx = preRem
+                break
+            }
             val nextMs = tMs + NOMINAL_TICK_MS.toInt()
             val checkFrom = max(tMs, invulnEndMs)
             if (!curOnFlameNow && checkFrom <= nextMs) {
                 val hitMs = hazard.firstHitboxUnsafeMs(cursor.posX, cursor.posY, checkFrom, nextMs)
                 if (hitMs != BotHazardModel.INF_TIME) {
                     if (hitMs < curFirstUnsafeMs) {
-                        // 比原地更早撞火/进泡：严厉惩罚淘汰
                         evalScratch.score = hitMs.toLong() * 100L - 500_000L
                         evalScratch.survivedUntilMs = hitMs
                         return evalScratch
                     }
-                    // 当前位姿本身已在 ROLLOUT_TICKS (330ms) 内必爆，且该方向在 [0, curFirstUnsafeMs) 未提前踩火；
-                    // 按精确命中时刻参与择优，避免单方向直线推演无法表达 L 形转弯时将其误判为 -500_000 并钉死原地。
                     hitAtMs = hitMs
                     break
                 }
@@ -321,8 +523,6 @@ internal class KinematicSafetyShield {
         val c = bnbemu.server.sim.SimConfig.pixelToGridCol(cursor.posX, hazard.cols)
         val distToCenter = kotlin.math.abs(BotHazardModel.cellCenterX(c) - cursor.posX) +
             kotlin.math.abs(BotHazardModel.cellCenterY(r) - cursor.posY)
-        // 近端必爆撤离期（<= 900ms）内，若 preferredDirIdx 不缩短存活时长且不加重活跃火焰擦边面积，
-        // 偏好加分（300）需高于最大格内偏移惩罚（40 * 5 = 200），避免拐角微调导致多格 L 形逃生输给原地 NONE。
         val prefBonus = if (act == preferredDirIdx) {
             if (curFirstUnsafeMs <= PULLBACK_TRIGGER_MS &&
                 finalFirstHit >= curFirstUnsafeMs &&
@@ -336,11 +536,14 @@ internal class KinematicSafetyShield {
             0L
         }
 
-        val totalScore = if (finalFirstHit == BotHazardModel.INF_TIME) {
+        var totalScore = if (finalFirstHit == BotHazardModel.INF_TIME) {
             val speedClearBonus = if (clearedAtTick > 0) (ROLLOUT_TICKS + 2 - clearedAtTick) * 5_000L else 0L
             2_000_000L + speedClearBonus - distToCenter * 12L + prefBonus
         } else {
             finalFirstHit.toLong() * 100L - firstStepArea * 10L - distToCenter * 5L + prefBonus
+        }
+        if (triggersStep1Kick) {
+            totalScore -= UNINTENDED_KICK_PENALTY
         }
 
         evalScratch.score = totalScore
@@ -351,8 +554,141 @@ internal class KinematicSafetyShield {
     companion object {
         private const val NOMINAL_TICK_MS = 33L
         private const val JITTER_TICK_MS = 45L
-        private const val IMMINENT_VETO_MS = 210
+        internal const val IMMINENT_VETO_MS = 210
         internal const val PULLBACK_TRIGGER_MS = BotHazardModel.URGENT_HAZARD_MS
         private const val ROLLOUT_TICKS = 10
+        private const val MAX_POST_FIRE_ESCAPE_TICKS = 26
+        private const val MAX_POST_FIRE_ORTH_TICKS = 12
+        /** 非意图误踢扣分：保证任何永久安全的不踢动作（含原地 NONE = 1_000_000L）均绝对优于误踢，同时误踢仍高于立即撞火。 */
+        const val UNINTENDED_KICK_PENALTY = 1_800_000L
+
+        /**
+         * 零信任校验坦克在 `fireAtMs` 时刻执行 1 帧开炮动作（`proposedDirIdx == -1` 零位移发射，
+         * 或 `proposedDirIdx in 0..3` 同帧转向发射）后在反事实 [hazard] 上的可撤离安全性：
+         * 1. 开炮起点未处于活跃火焰，且开炮帧在 `33ms` 标准步与 `45ms` 抖动步下均不踏入即爆窗口；
+         * 2. 开炮帧结束后，若落点受火时刻 `<= PULLBACK_TRIGGER_MS (900ms)`，必须存在一条从更严苛 `45ms`
+         *    抖动落点出发、每步预留 `+60ms` 护盾抖动裕量的直走或单次正交 L 形机动，在 `900ms` 窗内脱离近端威胁带。
+         *
+         * 由 [bnbemu.server.bot.planner.TacticalTankPlanner] 与护盾自身共享同一判据，彻底消除规划/护盾脱节引发的 30Hz 抽搐。
+         */
+        fun isTankFireFrameSafe(
+            hazard: BotHazardModel,
+            startPosX: Int,
+            startPosY: Int,
+            startRemSubPx: Long,
+            proposedDirIdx: Int,
+            speedLevel: Int,
+            canPassBox: Boolean,
+            invulnEndMs: Int,
+            cursor33: SimKinematicCursor,
+            cursor45: SimKinematicCursor,
+            orthCursor: SimKinematicCursor,
+            fireAtMs: Int = 0,
+        ): Boolean {
+            if (fireAtMs >= invulnEndMs && hazard.isHitboxUnsafeAtMs(startPosX, startPosY, fireAtMs)) {
+                return false
+            }
+            val checkFrom0 = max(fireAtMs, invulnEndMs)
+            if (proposedDirIdx in 0..3) {
+                val dirEnum = BotHazardModel.DIR_ENUMS[proposedDirIdx]
+                cursor45.set(startPosX, startPosY, startRemSubPx)
+                hazard.stepKinematics(cursor45, dirEnum, speedLevel, JITTER_TICK_MS, fireAtMs, canPassBox)
+                if (checkFrom0 <= fireAtMs + IMMINENT_VETO_MS &&
+                    hazard.isHitboxUnsafeMsRange(cursor45.posX, cursor45.posY, checkFrom0, fireAtMs + IMMINENT_VETO_MS)
+                ) {
+                    return false
+                }
+                cursor33.set(startPosX, startPosY, startRemSubPx)
+                hazard.stepKinematics(cursor33, dirEnum, speedLevel, NOMINAL_TICK_MS, fireAtMs, canPassBox)
+                if (checkFrom0 <= fireAtMs + 135 &&
+                    hazard.isHitboxUnsafeMsRange(cursor33.posX, cursor33.posY, checkFrom0, fireAtMs + 135)
+                ) {
+                    return false
+                }
+            } else {
+                if (checkFrom0 <= fireAtMs + 135 &&
+                    hazard.isHitboxUnsafeMsRange(startPosX, startPosY, checkFrom0, fireAtMs + 135)
+                ) {
+                    return false
+                }
+                cursor33.set(startPosX, startPosY, 0L)
+                cursor45.set(startPosX, startPosY, 0L)
+            }
+
+            val limitUnsafeMs = fireAtMs + PULLBACK_TRIGGER_MS
+            val unsafe33 = hazard.firstHitboxUnsafeMs(
+                cursor33.posX, cursor33.posY, max(fireAtMs + NOMINAL_TICK_MS.toInt(), invulnEndMs), BotHazardModel.MAX_HORIZON_MS,
+            )
+            val startT = fireAtMs + JITTER_TICK_MS.toInt()
+            val unsafe45 = hazard.firstHitboxUnsafeMs(
+                cursor45.posX, cursor45.posY, max(startT, invulnEndMs), BotHazardModel.MAX_HORIZON_MS,
+            )
+            if (unsafe33 > limitUnsafeMs && unsafe45 > limitUnsafeMs) {
+                return true
+            }
+
+            val pX = cursor45.posX
+            val pY = cursor45.posY
+            val pRem = cursor45.moveRemainderSubPx
+
+            for (escDir in 0..3) {
+                val escEnum = BotHazardModel.DIR_ENUMS[escDir]
+                orthCursor.set(pX, pY, pRem)
+                hazard.stepKinematics(orthCursor, escEnum, speedLevel, JITTER_TICK_MS, startT, canPassBox)
+                val jCheck = max(startT, invulnEndMs)
+                if (jCheck <= startT + 60 &&
+                    hazard.isHitboxUnsafeMsRange(orthCursor.posX, orthCursor.posY, jCheck, startT + 60)
+                ) {
+                    continue
+                }
+
+                cursor33.set(pX, pY, pRem)
+                var tMs = startT
+                for (tick in 1..MAX_POST_FIRE_ESCAPE_TICKS) {
+                    hazard.stepKinematics(cursor33, escEnum, speedLevel, NOMINAL_TICK_MS, tMs, canPassBox)
+                    if (!cursor33.moved) break
+                    val nextMs = tMs + NOMINAL_TICK_MS.toInt()
+                    val checkFrom = max(tMs, invulnEndMs)
+                    if (checkFrom <= nextMs + 60 &&
+                        hazard.isHitboxUnsafeMsRange(cursor33.posX, cursor33.posY, checkFrom, nextMs + 60)
+                    ) {
+                        break
+                    }
+                    tMs = nextMs
+                    val remUnsafe = hazard.firstHitboxUnsafeMs(
+                        cursor33.posX, cursor33.posY, max(tMs, invulnEndMs), BotHazardModel.MAX_HORIZON_MS,
+                    )
+                    if (remUnsafe > limitUnsafeMs) {
+                        return true
+                    }
+
+                    for (side in 0..1) {
+                        val oDir = if (side == 0) (escDir + 1) and 3 else (escDir + 3) and 3
+                        val oEnum = BotHazardModel.DIR_ENUMS[oDir]
+                        orthCursor.set(cursor33.posX, cursor33.posY, cursor33.moveRemainderSubPx)
+                        var oMs = tMs
+                        for (oTick in 1..MAX_POST_FIRE_ORTH_TICKS) {
+                            hazard.stepKinematics(orthCursor, oEnum, speedLevel, NOMINAL_TICK_MS, oMs, canPassBox)
+                            if (!orthCursor.moved) break
+                            val oNext = oMs + NOMINAL_TICK_MS.toInt()
+                            val oFrom = max(oMs, invulnEndMs)
+                            if (oFrom <= oNext + 60 &&
+                                hazard.isHitboxUnsafeMsRange(orthCursor.posX, orthCursor.posY, oFrom, oNext + 60)
+                            ) {
+                                break
+                            }
+                            oMs = oNext
+                            val oUnsafe = hazard.firstHitboxUnsafeMs(
+                                orthCursor.posX, orthCursor.posY, max(oMs, invulnEndMs), BotHazardModel.MAX_HORIZON_MS,
+                            )
+                            if (oUnsafe > limitUnsafeMs) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            return false
+        }
     }
 }

@@ -221,6 +221,10 @@ internal class BotSippNavigator {
         avoidOverwrite: BooleanArray?,
         cruiseBombRayMarginMs: Int = 0,
         dirOrder: IntArray = DEFAULT_DIR_ORDER,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Long {
         var bestSurviveMs = -1
         var bestSurviveDir = -1
@@ -233,9 +237,13 @@ internal class BotSippNavigator {
         val stepTol = maxStepPxForSpeed(speedLevel)
         val onSelfColRail = isOnColRail(startPosX, centerSelfX, stepTol)
         val onSelfRowRail = isOnRowRail(startPosY, centerSelfY, stepTol)
+        // 防误踢开启时，仅当 3×3 邻域确实存在活跃水泡且未严格对齐格心时，才转入逐帧运动学桥接防对角擦踢水泡
+        val exactOrAllowedFastAlign = !forbidKick ||
+            (startPosX == centerSelfX && startPosY == centerSelfY) ||
+            !hasActiveBombIn3x3(hazard, selfR, selfC)
 
         // 1) 抽象格心起点或已在本格零探出安全轨道带内
-        if (startPosX < 0 || (onSelfColRail && onSelfRowRail &&
+        if (startPosX < 0 || (onSelfColRail && onSelfRowRail && exactOrAllowedFastAlign &&
                 !hazard.isHitboxUnsafeEver(startPosX, startPosY, max(startMs, invulnEndMs)))
         ) {
             val checkT = max(startMs, invulnEndMs)
@@ -284,6 +292,10 @@ internal class BotSippNavigator {
                 if ((startBlockedMask and (1 shl d)) != 0) continue
                 val clearMs = simulateEscapeFromActiveFlame(
                     hazard, epoch, startCell, startPosX, startPosY, startRemSubPx, d, speedLevel, canPassBox,
+                    forbidKick = forbidKick,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
                 )
                 if (clearMs > bestSurviveMs) {
                     bestSurviveMs = clearMs
@@ -329,6 +341,10 @@ internal class BotSippNavigator {
                 startBlockedMask = startBlockedMask,
                 verticalFirst = true,
                 firstWaypointHint = startCell,
+                forbidKick = forbidKick,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
             if (unpackSurviveMs(f1) > bestSurviveMs) {
                 bestSurviveMs = unpackSurviveMs(f1)
@@ -351,6 +367,10 @@ internal class BotSippNavigator {
                 startBlockedMask = startBlockedMask,
                 verticalFirst = false,
                 firstWaypointHint = startCell,
+                forbidKick = forbidKick,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
             if (unpackSurviveMs(f2) > bestSurviveMs) {
                 bestSurviveMs = unpackSurviveMs(f2)
@@ -395,6 +415,10 @@ internal class BotSippNavigator {
                 verticalFirst = !mainIsVertical,
                 firstWaypointHint = if (needCrossRailAlign) startCell else nCell,
                 cruiseBombRayMarginMs = neighborCruiseMarginMs,
+                forbidKick = forbidKick,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
             )
             if (unpackSurviveMs(fa) > bestSurviveMs) {
                 bestSurviveMs = unpackSurviveMs(fa)
@@ -419,6 +443,10 @@ internal class BotSippNavigator {
                     verticalFirst = mainIsVertical,
                     firstWaypointHint = nCell,
                     cruiseBombRayMarginMs = neighborCruiseMarginMs,
+                    forbidKick = forbidKick,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
                 )
                 if (unpackSurviveMs(fb) > bestSurviveMs) {
                     bestSurviveMs = unpackSurviveMs(fb)
@@ -437,6 +465,27 @@ internal class BotSippNavigator {
         }
 
         return packFallback(bestSurviveMs, bestSurviveDir)
+    }
+
+    private fun hasActiveBombIn3x3(hazard: BotHazardModel, centerR: Int, centerC: Int): Boolean {
+        val rows = hazard.rows
+        val cols = hazard.cols
+        for (dr in -1..1) {
+            val r = centerR + dr
+            if (r !in 0 until rows) continue
+            val base = r * cols
+            for (dc in -1..1) {
+                val c = centerC + dc
+                if (c !in 0 until cols) continue
+                val idx = base + c
+                if (hazard.bombBlockEnd1[idx] > hazard.bombBlockStart1[idx] ||
+                    hazard.bombBlockEnd2[idx] > hazard.bombBlockStart2[idx]
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun packFallback(surviveMs: Int, firstDir: Int): Long =
@@ -506,27 +555,40 @@ internal class BotSippNavigator {
         verticalFirst: Boolean,
         firstWaypointHint: Int,
         cruiseBombRayMarginMs: Int = 0,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Long {
         val tx = BotHazardModel.cellCenterX(targetCol)
         val ty = BotHazardModel.cellCenterY(targetRow)
         val stepTol = maxStepPxForSpeed(speedLevel)
+        val jitterTol = (speedLevel.coerceIn(1, 16) * 45 + 29) / 30
+        val targetCell = targetRow * hazard.cols + targetCol
+        val requireExactCenter = forbidKick &&
+            firstWaypointHint == targetCell &&
+            isOnColRail(startPosX, tx, stepTol) &&
+            isOnRowRail(startPosY, ty, stepTol) &&
+            (startPosX != tx || startPosY != ty)
+        val alignTol = if (requireExactCenter) 0 else stepTol
         bridgeCursor.set(startPosX, startPosY, startRemSubPx)
 
         var curMs = startMs
         var firstIssuedDir = -1
         var maxSurvive = startMs
+        var earlyStoppedBeforeKick = false
         val maxTicks = 28 // 840ms 足以完成任意单格 L 形归心跨越（即使 1 档移速）
 
         for (tick in 0 until maxTicks) {
-            val onCol = isOnColRail(bridgeCursor.posX, tx, stepTol)
-            val onRow = isOnRowRail(bridgeCursor.posY, ty, stepTol)
+            val onCol = isOnColRail(bridgeCursor.posX, tx, alignTol)
+            val onRow = isOnRowRail(bridgeCursor.posY, ty, alignTol)
             if (onCol && onRow) break
 
             val dx = if (onCol) 0 else tx - bridgeCursor.posX
             val dy = if (onRow) 0 else ty - bridgeCursor.posY
             if (dx == 0 && dy == 0) break
 
-            val dirIdx = if (verticalFirst) {
+            val primaryDir = if (verticalFirst) {
                 when {
                     dy < 0 -> 1 // UP
                     dy > 0 -> 3 // DOWN
@@ -541,24 +603,90 @@ internal class BotSippNavigator {
                     else -> 3   // DOWN
                 }
             }
-
-            if (tick == 0) {
-                if ((startBlockedMask and (1 shl dirIdx)) != 0) {
-                    return packFallback(-1, -1)
-                }
-                firstIssuedDir = dirIdx
+            val secondaryDir = if (verticalFirst) {
+                if (dy != 0 && dx != 0) (if (dx < 0) 0 else 2) else -1
+            } else {
+                if (dx != 0 && dy != 0) (if (dy < 0) 1 else 3) else -1
             }
 
             val prevX = bridgeCursor.posX
             val prevY = bridgeCursor.posY
+            var dirIdx = primaryDir
+            if (tick == 0 && (startBlockedMask and (1 shl dirIdx)) != 0) {
+                return packFallback(-1, -1)
+            }
+
+            var dirEnum = BotHazardModel.DIR_ENUMS[dirIdx]
             hazard.stepKinematics(
                 cursor = bridgeCursor,
-                dir = BotHazardModel.DIR_ENUMS[dirIdx],
+                dir = dirEnum,
                 speedLevel = speedLevel,
                 dtMs = SimConfig.CLIENT_TICK_MS,
                 timeMs = curMs,
                 canPassBox = canPassBox,
             )
+            var hitForbiddenKick = forbidKick && hazard.didStepTriggerUnintendedKick(
+                preX = prevX,
+                preY = prevY,
+                postX = bridgeCursor.posX,
+                postY = bridgeCursor.posY,
+                attemptedStepPx = bridgeCursor.attemptedStepPx,
+                dir = dirEnum,
+                timeMs = curMs,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
+            )
+
+            // 若先归心轴因贴近可踢水泡无法继续压向格心，尝试切换至另一正交推进轴（衔接原版拐角滑齐平滑过弯）
+            if (hitForbiddenKick && secondaryDir in 0..3 &&
+                !(tick == 0 && (startBlockedMask and (1 shl secondaryDir)) != 0)
+            ) {
+                val prevRem = if (tick == 0) startRemSubPx else 0L
+                bridgeCursor.set(prevX, prevY, prevRem)
+                dirIdx = secondaryDir
+                dirEnum = BotHazardModel.DIR_ENUMS[dirIdx]
+                hazard.stepKinematics(
+                    cursor = bridgeCursor,
+                    dir = dirEnum,
+                    speedLevel = speedLevel,
+                    dtMs = SimConfig.CLIENT_TICK_MS,
+                    timeMs = curMs,
+                    canPassBox = canPassBox,
+                )
+                hitForbiddenKick = hazard.didStepTriggerUnintendedKick(
+                    preX = prevX,
+                    preY = prevY,
+                    postX = bridgeCursor.posX,
+                    postY = bridgeCursor.posY,
+                    attemptedStepPx = bridgeCursor.attemptedStepPx,
+                    dir = dirEnum,
+                    timeMs = curMs,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
+                )
+            }
+
+            if (hitForbiddenKick) {
+                // 若接近目标格心最后一步仅因过冲压线撞到前方/后方邻格可踢水泡，且当前位姿已在目标格安全捕获区内，允许在泡前提前刹停就位（含 tick==0 已停在泡前的情形）
+                val prevR = SimConfig.pixelToGridRow(prevY, hazard.rows)
+                val prevC = SimConfig.pixelToGridCol(prevX, hazard.cols)
+                if (prevR == targetRow && prevC == targetCol &&
+                    abs(prevX - tx) <= jitterTol &&
+                    abs(prevY - ty) <= jitterTol &&
+                    !hazard.isHitboxUnsafeMsRange(prevX, prevY, max(curMs, invulnEndMs), curMs + 30)
+                ) {
+                    bridgeCursor.set(prevX, prevY, 0L)
+                    earlyStoppedBeforeKick = true
+                    break
+                }
+                return packFallback(maxSurvive, firstIssuedDir)
+            }
+
+            if (tick == 0) {
+                firstIssuedDir = dirIdx
+            }
             if (!bridgeCursor.moved || (bridgeCursor.posX == prevX && bridgeCursor.posY == prevY)) {
                 return packFallback(maxSurvive, firstIssuedDir)
             }
@@ -575,11 +703,12 @@ internal class BotSippNavigator {
             maxSurvive = curMs
         }
 
-        if (!isOnColRail(bridgeCursor.posX, tx, stepTol) || !isOnRowRail(bridgeCursor.posY, ty, stepTol)) {
+        if (!earlyStoppedBeforeKick &&
+            (!isOnColRail(bridgeCursor.posX, tx, alignTol) || !isOnRowRail(bridgeCursor.posY, ty, alignTol))
+        ) {
             return packFallback(maxSurvive, firstIssuedDir)
         }
 
-        val targetCell = targetRow * hazard.cols + targetCol
         val checkT = max(curMs, invulnEndMs)
         val k = hazard.findSafeIntervalContaining(targetCell, checkT)
         if (k >= 0) {
@@ -612,19 +741,41 @@ internal class BotSippNavigator {
         dirIdx: Int,
         speedLevel: Int,
         canPassBox: Boolean,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Int {
         bridgeCursor.set(startPosX, startPosY, startRemSubPx)
         var curMs = 0
         var prevArea = hazard.hitboxFlameAreaAtMs(startPosX, startPosY, 0)
+        val dirEnum = BotHazardModel.DIR_ENUMS[dirIdx]
         for (tick in 0 until 16) {
+            val preX = bridgeCursor.posX
+            val preY = bridgeCursor.posY
             hazard.stepKinematics(
                 cursor = bridgeCursor,
-                dir = BotHazardModel.DIR_ENUMS[dirIdx],
+                dir = dirEnum,
                 speedLevel = speedLevel,
                 dtMs = SimConfig.CLIENT_TICK_MS,
                 timeMs = curMs,
                 canPassBox = canPassBox,
             )
+            if (forbidKick && hazard.didStepTriggerUnintendedKick(
+                    preX = preX,
+                    preY = preY,
+                    postX = bridgeCursor.posX,
+                    postY = bridgeCursor.posY,
+                    attemptedStepPx = bridgeCursor.attemptedStepPx,
+                    dir = dirEnum,
+                    timeMs = curMs,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
+                )
+            ) {
+                return -1
+            }
             if (!bridgeCursor.moved) return -1
             curMs += SimConfig.CLIENT_TICK_MS.toInt()
             val area = hazard.hitboxFlameAreaAtMs(bridgeCursor.posX, bridgeCursor.posY, curMs)
@@ -679,6 +830,10 @@ internal class BotSippNavigator {
         firstDirPenalty: IntArray? = null,
         dangerCrowdPenalty: IntArray? = null,
         dirOrderSalt: Int = -1,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Boolean {
         outFound = false
         outBestDir = -1
@@ -726,6 +881,10 @@ internal class BotSippNavigator {
             avoidOverwrite = avoidOverwrite,
             cruiseBombRayMarginMs = cruiseBombRayMarginMs,
             dirOrder = dirOrder,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
+            allowedKickBombId = allowedKickBombId,
+            allowedKickDirIdx = allowedKickDirIdx,
         )
         var maxSurviveMs = unpackSurviveMs(seedFallback)
         outFallbackDir = unpackFirstDir(seedFallback)
@@ -850,10 +1009,7 @@ internal class BotSippNavigator {
                     if (walkableT >= BotHazardModel.INF_TIME) continue
                     minPassDepMs = max(minPassDepMs, walkableT)
                 }
-                val bIdx = hazard.bombAtCell[nCell]
-                if (bIdx >= 0) {
-                    minPassDepMs = max(minPassDepMs, hazard.bombExplodeMs[bIdx] + 1)
-                }
+                minPassDepMs = hazard.earliestBombUnblockedDepMs(nCell, minPassDepMs, stepMs)
 
                 val exitMs = BotHazardModel.railExitHurtboxMs(d, stepMs)
                 val enterMs = BotHazardModel.railEnterHurtboxMs(d, stepMs)
@@ -933,6 +1089,31 @@ internal class BotSippNavigator {
                     }
                     relaxState(epoch, nBase + k, nextArriveMs, nextFirstDir, nextWp1, nextWp2)
                 }
+            }
+        }
+
+        // 无论堆是否曾推入短暂邻格区间，始终将“当前真实亚格位姿原地不动”纳入存活时长与永久安全终态比较：
+        // 当角色已处在半身免伤安全带（startCell 格心着火但 (startPosX, startPosY) < 320 px² 永久安全）且四向邻格均被封锁/即爆时，
+        // 必须输出原地驻留 (-1)，严禁退化为迈出半身安全带的短命 outFallbackDir 与安全护盾产生 30Hz 对抗抽搐。
+        if (startPosX >= 0) {
+            val standStillHit = hazard.firstHitboxUnsafeMs(
+                startPosX, startPosY, max(startMs, effInvuln), BotHazardModel.MAX_HORIZON_MS,
+            )
+            if (standStillHit >= maxSurviveMs) {
+                maxSurviveMs = standStillHit
+                outFallbackDir = -1
+            }
+            if (!outFound && scoringMode &&
+                (standStillHit == BotHazardModel.INF_TIME || standStillHit > hazard.latestEventMs)
+            ) {
+                outFound = true
+                outBestDir = -1
+                outFirstWaypointCell = startCell
+                outSecondWaypointCell = -1
+                outGoalCell = startCell
+                outBestArriveMs = startMs
+                outBestScore = (cellStaticScore?.get(startCell) ?: 0) - (firstDirPenalty?.get(4) ?: 0)
+                outVisitedCells = max(outVisitedCells, 1)
             }
         }
 
@@ -1064,6 +1245,8 @@ internal class BotSippNavigator {
         targetTrapped: BooleanArray,
         targetTrappedRemMs: LongArray,
         targetCount: Int,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
     ): Boolean {
         urgentFound = false
         urgentFirstDir = -2
@@ -1104,6 +1287,8 @@ internal class BotSippNavigator {
             avoidObstacles = true,
             startBlockedMask = startBlockedMask,
             avoidOverwrite = null,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
         )
 
         var bestFinishMs = Int.MAX_VALUE
@@ -1268,10 +1453,7 @@ internal class BotSippNavigator {
                     if (walkableT >= BotHazardModel.INF_TIME) continue
                     minPassDepMs = max(minPassDepMs, walkableT)
                 }
-                val bIdx = hazard.bombAtCell[nCell]
-                if (bIdx >= 0) {
-                    minPassDepMs = max(minPassDepMs, hazard.bombExplodeMs[bIdx] + 1)
-                }
+                minPassDepMs = hazard.earliestBombUnblockedDepMs(nCell, minPassDepMs, stepMs)
 
                 val exitMs = BotHazardModel.railExitHurtboxMs(d, stepMs)
                 val enterMs = BotHazardModel.railEnterHurtboxMs(d, stepMs)
@@ -1329,6 +1511,8 @@ internal class BotSippNavigator {
         startBlockedMask: Int,
         avoidOverwrite: BooleanArray? = null,
         dirOrderSalt: Int = -1,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
     ): Int {
         val cellCount = hazard.cellCount
         val cols = hazard.cols
@@ -1360,6 +1544,8 @@ internal class BotSippNavigator {
             startBlockedMask = startBlockedMask,
             avoidOverwrite = avoidOverwrite,
             dirOrder = dirOrder,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
         )
 
         var head = 0
@@ -1436,7 +1622,7 @@ internal class BotSippNavigator {
         private const val WAIT_DIR_SENTINEL = -2
         private const val NEAR_ITEM_MIN_VALUE = 1_200
         private const val NEAR_ITEM_MAX_STEPS = 5
-        private const val NEAR_ITEM_VALUE_CAP = 4_500
+        private const val NEAR_ITEM_VALUE_CAP = 5_200
 
         private val DEFAULT_DIR_ORDER = intArrayOf(0, 1, 2, 3)
         private val TEAM_DIR_PERMUTATIONS = arrayOf(

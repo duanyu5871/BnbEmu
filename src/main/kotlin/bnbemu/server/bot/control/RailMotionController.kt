@@ -33,22 +33,164 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
+        selfPendingKickBombId: Int = -1,
     ): Int {
         return when (plan.mode) {
             MacroPlan.Mode.IDLE -> -1
             MacroPlan.Mode.PUSH_BOX -> trackPushBox(
                 plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
             )
             MacroPlan.Mode.TOUCH_RECT -> trackTouchRect(
                 plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
             )
             MacroPlan.Mode.RAIL_WAYPOINTS -> trackRailWaypoints(
                 plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
             )
             MacroPlan.Mode.SELF_BLAST -> trackSelfBlast(
                 plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+            )
+            MacroPlan.Mode.KICK_BOMB -> trackKickBomb(
+                plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+                selfSlotId, selfPendingKickBombId,
+            )
+            MacroPlan.Mode.TANK_FIRE -> trackTankFire(
+                plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
             )
         }
+    }
+
+    private fun trackKickBomb(
+        plan: MacroPlan,
+        hazard: BotHazardModel,
+        selfCell: Int,
+        selfPosX: Int,
+        selfPosY: Int,
+        selfRemSubPx: Long,
+        speedLevel: Int,
+        canPassBox: Boolean,
+        invulnEndMs: Int,
+        selfSlotId: Int,
+        selfPendingKickBombId: Int,
+    ): Int {
+        val targetBombId = plan.kickTargetBombId
+        val kickDir = plan.kickDirIdx
+        if (kickDir !in 0..3) return -1
+        // 已成功锁存目标水泡的 90ms 待踢计时：立即停止继续推进，等待仿真刷出踢泡
+        if (targetBombId >= 0 && selfPendingKickBombId == targetBombId) {
+            return -1
+        }
+        val standCell = plan.kickStandCell
+        if (standCell !in 0 until hazard.cellCount) return -1
+        if (selfCell != standCell) {
+            return trackRailWaypoints(
+                plan = plan,
+                hazard = hazard,
+                selfCell = selfCell,
+                selfPosX = selfPosX,
+                selfPosY = selfPosY,
+                selfRemSubPx = selfRemSubPx,
+                speedLevel = speedLevel,
+                canPassBox = canPassBox,
+                invulnEndMs = invulnEndMs,
+                forbidKick = true,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = targetBombId,
+                allowedKickDirIdx = kickDir,
+            )
+        }
+
+        val cols = hazard.cols
+        val sr = standCell / cols
+        val sc = standCell % cols
+        val cx = BotHazardModel.cellCenterX(sc)
+        val cy = BotHazardModel.cellCenterY(sr)
+        val stepTol = BotSippNavigator.maxStepPxForSpeed(speedLevel)
+        val kickHoriz = BotHazardModel.DIR_DC[kickDir] != 0
+        if (kickHoriz && !BotSippNavigator.isOnRowRail(selfPosY, cy, stepTol)) {
+            val dirY = if (cy < selfPosY) 1 else 3
+            if (canMakeSafeStep(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, dirY, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick = true, selfSlotId = selfSlotId, allowedKickBombId = targetBombId, allowedKickDirIdx = kickDir,
+                )
+            ) {
+                return dirY
+            }
+        } else if (!kickHoriz && !BotSippNavigator.isOnColRail(selfPosX, cx, stepTol)) {
+            val dirX = if (cx < selfPosX) 0 else 2
+            if (canMakeSafeStep(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, dirX, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick = true, selfSlotId = selfSlotId, allowedKickBombId = targetBombId, allowedKickDirIdx = kickDir,
+                )
+            ) {
+                return dirX
+            }
+        }
+        return kickDir
+    }
+
+    private fun trackTankFire(
+        plan: MacroPlan,
+        hazard: BotHazardModel,
+        selfCell: Int,
+        selfPosX: Int,
+        selfPosY: Int,
+        selfRemSubPx: Long,
+        speedLevel: Int,
+        canPassBox: Boolean,
+        invulnEndMs: Int,
+    ): Int {
+        val standCell = plan.tankFireStandCell
+        if (standCell !in 0 until hazard.cellCount) return -1
+        if (selfCell != standCell) {
+            return trackRailWaypoints(
+                plan = plan,
+                hazard = hazard,
+                selfCell = selfCell,
+                selfPosX = selfPosX,
+                selfPosY = selfPosY,
+                selfRemSubPx = selfRemSubPx,
+                speedLevel = speedLevel,
+                canPassBox = canPassBox,
+                invulnEndMs = invulnEndMs,
+            )
+        }
+        if (plan.tankUseSubCellRect) {
+            val inX = selfPosX in plan.tankRectMinX..plan.tankRectMaxX
+            val inY = selfPosY in plan.tankRectMinY..plan.tankRectMaxY
+            if (!inX || !inY) {
+                val dx = axisDelta(selfPosX, plan.tankRectMinX, plan.tankRectMaxX)
+                val dy = axisDelta(selfPosY, plan.tankRectMinY, plan.tankRectMaxY)
+                val dirX = if (dx < 0) 0 else if (dx > 0) 2 else -1
+                val dirY = if (dy < 0) 1 else if (dy > 0) 3 else -1
+                val firstDir = if (abs(dx) >= abs(dy)) dirX else dirY
+                val secondDir = if (abs(dx) >= abs(dy)) dirY else dirX
+                if (firstDir in 0..3 && canStepSafelyTowardBounds(
+                        hazard, selfPosX, selfPosY, selfRemSubPx, firstDir, speedLevel, canPassBox, invulnEndMs,
+                        plan.tankRectMinX, plan.tankRectMaxX, plan.tankRectMinY, plan.tankRectMaxY,
+                        forbidKick = false, selfSlotId = -1, allowedKickBombId = -1, allowedKickDirIdx = -1,
+                    )
+                ) {
+                    return firstDir
+                }
+                if (secondDir in 0..3 && canStepSafelyTowardBounds(
+                        hazard, selfPosX, selfPosY, selfRemSubPx, secondDir, speedLevel, canPassBox, invulnEndMs,
+                        plan.tankRectMinX, plan.tankRectMaxX, plan.tankRectMinY, plan.tankRectMaxY,
+                        forbidKick = false, selfSlotId = -1, allowedKickBombId = -1, allowedKickDirIdx = -1,
+                    )
+                ) {
+                    return secondDir
+                }
+            }
+        }
+        return -1
     }
 
     private fun trackSelfBlast(
@@ -61,6 +203,10 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): Int {
         val standCell = plan.blastStandCell
         if (standCell !in 0 until hazard.cellCount) return -1
@@ -79,6 +225,13 @@ internal class RailMotionController {
             } else {
                 if (dy < 0) 1 else 3
             }
+            if (wouldTriggerForbiddenKick(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, primaryDir, speedLevel, canPassBox,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                )
+            ) {
+                return -1
+            }
             cursor.set(selfPosX, selfPosY, selfRemSubPx)
             hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[primaryDir], speedLevel, 30L, 0, canPassBox)
             if (cursor.moved &&
@@ -92,6 +245,7 @@ internal class RailMotionController {
         }
         return trackRailWaypoints(
             plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+            forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
         )
     }
 
@@ -105,6 +259,10 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): Int {
         val standCell = plan.pushStandCell
         if (standCell !in 0 until hazard.cellCount) return -1
@@ -117,28 +275,41 @@ internal class RailMotionController {
             val pushHoriz = BotHazardModel.DIR_DC.getOrElse(plan.pushDirIdx) { 0 } != 0
             if (pushHoriz && selfPosY != cy) {
                 val dirY = if (cy < selfPosY) 1 else 3
-                cursor.set(selfPosX, selfPosY, selfRemSubPx)
-                hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirY], speedLevel, 30L, 0, canPassBox)
-                // 只要该步能拉近与格心 cy 的距离且安全，就继续归心（直至 0px 或最小离散残差）
-                if (cursor.moved && abs(cursor.posY - cy) < abs(selfPosY - cy) &&
-                    (invulnEndMs > 100 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, max(0, invulnEndMs), 100))
+                if (!wouldTriggerForbiddenKick(
+                        hazard, selfPosX, selfPosY, selfRemSubPx, dirY, speedLevel, canPassBox,
+                        forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                    )
                 ) {
-                    return dirY
+                    cursor.set(selfPosX, selfPosY, selfRemSubPx)
+                    hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirY], speedLevel, 30L, 0, canPassBox)
+                    // 只要该步能拉近与格心 cy 的距离且安全，就继续归心（直至 0px 或最小离散残差）
+                    if (cursor.moved && abs(cursor.posY - cy) < abs(selfPosY - cy) &&
+                        (invulnEndMs > 100 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, max(0, invulnEndMs), 100))
+                    ) {
+                        return dirY
+                    }
                 }
             } else if (!pushHoriz && selfPosX != cx) {
                 val dirX = if (cx < selfPosX) 0 else 2
-                cursor.set(selfPosX, selfPosY, selfRemSubPx)
-                hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirX], speedLevel, 30L, 0, canPassBox)
-                if (cursor.moved && abs(cursor.posX - cx) < abs(selfPosX - cx) &&
-                    (invulnEndMs > 100 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, max(0, invulnEndMs), 100))
+                if (!wouldTriggerForbiddenKick(
+                        hazard, selfPosX, selfPosY, selfRemSubPx, dirX, speedLevel, canPassBox,
+                        forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                    )
                 ) {
-                    return dirX
+                    cursor.set(selfPosX, selfPosY, selfRemSubPx)
+                    hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirX], speedLevel, 30L, 0, canPassBox)
+                    if (cursor.moved && abs(cursor.posX - cx) < abs(selfPosX - cx) &&
+                        (invulnEndMs > 100 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, max(0, invulnEndMs), 100))
+                    ) {
+                        return dirX
+                    }
                 }
             }
             return plan.pushDirIdx
         }
         return trackRailWaypoints(
             plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+            forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
         )
     }
 
@@ -152,6 +323,10 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): Int {
         val inRectX = selfPosX in plan.rectMinX..plan.rectMaxX
         val inRectY = selfPosY in plan.rectMinY..plan.rectMaxY
@@ -171,6 +346,7 @@ internal class RailMotionController {
             if (abs(ar - selfR) + abs(ac - selfC) > 1 || (wp >= 0 && wp != selfCell && wp != appCell)) {
                 return trackRailWaypoints(
                     plan, hazard, selfCell, selfPosX, selfPosY, selfRemSubPx, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
                 )
             }
         }
@@ -212,6 +388,7 @@ internal class RailMotionController {
         if (firstDir in 0..3 && canStepSafelyTowardBounds(
                 hazard, selfPosX, selfPosY, selfRemSubPx, firstDir, speedLevel, canPassBox, invulnEndMs,
                 targetMinX, targetMaxX, targetMinY, targetMaxY,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
             )
         ) {
             return firstDir
@@ -219,6 +396,7 @@ internal class RailMotionController {
         if (secondDir in 0..3 && canStepSafelyTowardBounds(
                 hazard, selfPosX, selfPosY, selfRemSubPx, secondDir, speedLevel, canPassBox, invulnEndMs,
                 targetMinX, targetMaxX, targetMinY, targetMaxY,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
             )
         ) {
             return secondDir
@@ -229,12 +407,20 @@ internal class RailMotionController {
         val cy = BotHazardModel.cellCenterY(selfR)
         if (dx != 0 && dy == 0 && selfPosY != cy) {
             val alignYDir = if (cy < selfPosY) 1 else 3
-            if (canMakeSafeStep(hazard, selfPosX, selfPosY, selfRemSubPx, alignYDir, speedLevel, canPassBox, invulnEndMs)) {
+            if (canMakeSafeStep(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, alignYDir, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                )
+            ) {
                 return alignYDir
             }
         } else if (dy != 0 && dx == 0 && selfPosX != cx) {
             val alignXDir = if (cx < selfPosX) 0 else 2
-            if (canMakeSafeStep(hazard, selfPosX, selfPosY, selfRemSubPx, alignXDir, speedLevel, canPassBox, invulnEndMs)) {
+            if (canMakeSafeStep(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, alignXDir, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                )
+            ) {
                 return alignXDir
             }
         }
@@ -251,17 +437,39 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Int {
         val cols = hazard.cols
         val stepTol = BotSippNavigator.maxStepPxForSpeed(speedLevel)
+        val jitterTol = (speedLevel.coerceIn(1, 16) * 45 + 29) / 30
         var wp = plan.firstWaypointCell
         if (wp in 0 until hazard.cellCount) {
             val wx = BotHazardModel.cellCenterX(wp % cols)
             val wy = BotHazardModel.cellCenterY(wp / cols)
-            if (BotSippNavigator.isOnColRail(selfPosX, wx, stepTol) &&
+            val onWpRail = BotSippNavigator.isOnColRail(selfPosX, wx, stepTol) &&
                 BotSippNavigator.isOnRowRail(selfPosY, wy, stepTol)
-            ) {
-                // 已进入第一航点零探出安全轨道带：当帧自动衔接至第二航点，杜绝离散步长跨过格心引发折返震荡
+            val earlyTurnBeforeBomb = !onWpRail && forbidKick && selfCell == wp &&
+                abs(selfPosX - wx) <= jitterTol &&
+                abs(selfPosY - wy) <= jitterTol &&
+                wouldOvershootWaypointIntoKick(
+                    hazard = hazard,
+                    selfPosX = selfPosX,
+                    selfPosY = selfPosY,
+                    selfRemSubPx = selfRemSubPx,
+                    wx = wx,
+                    wy = wy,
+                    stepTol = stepTol,
+                    speedLevel = speedLevel,
+                    canPassBox = canPassBox,
+                    selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId,
+                    allowedKickDirIdx = allowedKickDirIdx,
+                )
+            if (onWpRail || earlyTurnBeforeBomb) {
+                // 已进入第一航点轨道带（或贴近可踢水泡前 1 帧需提前刹停/换轴防过冲压线误踢）：立即衔接至第二航点
                 plan.firstWaypointCell = plan.secondWaypointCell
                 plan.secondWaypointCell = -1
                 plan.preferredFirstDir = -1
@@ -270,7 +478,15 @@ internal class RailMotionController {
         }
 
         if (wp !in 0 until hazard.cellCount) {
-            return if (plan.preferredFirstDir in 0..3) plan.preferredFirstDir else -1
+            val pref = plan.preferredFirstDir
+            if (pref in 0..3 && !wouldTriggerForbiddenKick(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, pref, speedLevel, canPassBox,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                )
+            ) {
+                return pref
+            }
+            return -1
         }
 
         val targetR = wp / cols
@@ -290,15 +506,15 @@ internal class RailMotionController {
             val reducesDist = (pref == 0 && tx < selfPosX) || (pref == 2 && tx > selfPosX) ||
                 (pref == 1 && ty < selfPosY) || (pref == 3 && ty > selfPosY)
             if (reducesDist &&
-                canMakeSafeStep(hazard, selfPosX, selfPosY, selfRemSubPx, pref, speedLevel, canPassBox, invulnEndMs)
+                canMakeSafeStep(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, pref, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                )
             ) {
                 return pref
             }
         }
 
-        // 常规导航严格执行格心轨道不变量：
-        // 若目标航点是横向移动，先将 Y 拉入零探出安全轨道带 [40r+39-stepTol, 40r+40] 再横移；
-        // 若目标航点是纵向移动，先将 X 拉入列轨道带 [40c-halfTol, 40c+halfTol] 再纵移！
         val selfR = selfCell / cols
         val selfC = selfCell % cols
         val movingHorizontally = targetC != selfC && targetR == selfR
@@ -314,13 +530,58 @@ internal class RailMotionController {
             selfPosX = selfPosX,
             selfPosY = selfPosY,
             selfRemSubPx = selfRemSubPx,
+            tx = tx,
+            ty = ty,
             dx = dx,
             dy = dy,
             speedLevel = speedLevel,
             canPassBox = canPassBox,
             invulnEndMs = invulnEndMs,
             preferVerticalFirst = preferVerticalFirst,
+            forbidKick = forbidKick,
+            selfSlotId = selfSlotId,
+            allowedKickBombId = allowedKickBombId,
+            allowedKickDirIdx = allowedKickDirIdx,
         )
+    }
+
+    private fun wouldOvershootWaypointIntoKick(
+        hazard: BotHazardModel,
+        selfPosX: Int,
+        selfPosY: Int,
+        selfRemSubPx: Long,
+        wx: Int,
+        wy: Int,
+        stepTol: Int,
+        speedLevel: Int,
+        canPassBox: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
+    ): Boolean {
+        if (!BotSippNavigator.isOnColRail(selfPosX, wx, stepTol)) {
+            val dirX = if (wx < selfPosX) 0 else 2
+            if (wouldTriggerForbiddenKick(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, dirX, speedLevel, canPassBox,
+                    forbidKick = true, selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId, allowedKickDirIdx = allowedKickDirIdx,
+                )
+            ) {
+                return true
+            }
+        }
+        if (!BotSippNavigator.isOnRowRail(selfPosY, wy, stepTol)) {
+            val dirY = if (wy < selfPosY) 1 else 3
+            if (wouldTriggerForbiddenKick(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, dirY, speedLevel, canPassBox,
+                    forbidKick = true, selfSlotId = selfSlotId,
+                    allowedKickBombId = allowedKickBombId, allowedKickDirIdx = allowedKickDirIdx,
+                )
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun steerAlongRailBands(
@@ -328,12 +589,18 @@ internal class RailMotionController {
         selfPosX: Int,
         selfPosY: Int,
         selfRemSubPx: Long,
+        tx: Int,
+        ty: Int,
         dx: Int,
         dy: Int,
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
         preferVerticalFirst: Boolean,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): Int {
         if (dx == 0 && dy == 0) return -1
 
@@ -344,14 +611,47 @@ internal class RailMotionController {
         val second = if (preferVerticalFirst) (if (dirY >= 0) dirX else -1) else (if (dirX >= 0) dirY else -1)
 
         if (first in 0..3 &&
-            canMakeSafeStep(hazard, selfPosX, selfPosY, selfRemSubPx, first, speedLevel, canPassBox, invulnEndMs)
+            canMakeSafeStep(
+                hazard, selfPosX, selfPosY, selfRemSubPx, first, speedLevel, canPassBox, invulnEndMs,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+            )
         ) {
             return first
         }
         if (second in 0..3 &&
-            canMakeSafeStep(hazard, selfPosX, selfPosY, selfRemSubPx, second, speedLevel, canPassBox, invulnEndMs)
+            canMakeSafeStep(
+                hazard, selfPosX, selfPosY, selfRemSubPx, second, speedLevel, canPassBox, invulnEndMs,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+            )
         ) {
             return second
+        }
+
+        // 若因轨道带 ±halfTol 轻微偏移导致跨格时会擦踢对角邻格水泡，先向精确格心 (tx / ty) 收敛消除对角重叠
+        if (forbidKick) {
+            val exactOrthDir = when {
+                dx == 0 && selfPosX != tx -> if (tx < selfPosX) 0 else 2
+                dy == 0 && selfPosY != ty -> if (ty < selfPosY) 1 else 3
+                else -> -1
+            }
+            if (exactOrthDir in 0..3 &&
+                canMakeSafeStep(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, exactOrthDir, speedLevel, canPassBox, invulnEndMs,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                )
+            ) {
+                return exactOrthDir
+            }
+            // 若主方向触发非意图误踢且当前位姿本身未踩活跃火焰，在泡前平滑刹停 (-1) 而非强推误踢方向
+            if (first in 0..3 &&
+                wouldTriggerForbiddenKick(
+                    hazard, selfPosX, selfPosY, selfRemSubPx, first, speedLevel, canPassBox,
+                    forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+                ) &&
+                !hazard.isHitboxUnsafeAtMs(selfPosX, selfPosY, max(0, invulnEndMs))
+            ) {
+                return -1
+            }
         }
         return first
     }
@@ -369,14 +669,23 @@ internal class RailMotionController {
         maxX: Int,
         minY: Int,
         maxY: Int,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
     ): Boolean {
-        val beforeDist = abs(axisDelta(posX, minX, maxX)) +
-            abs(axisDelta(posY, minY, maxY))
+        if (wouldTriggerForbiddenKick(
+                hazard, posX, posY, remSubPx, dirIdx, speedLevel, canPassBox,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+            )
+        ) {
+            return false
+        }
+        val beforeDist = abs(axisDelta(posX, minX, maxX)) + abs(axisDelta(posY, minY, maxY))
         cursor.set(posX, posY, remSubPx)
         hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirIdx], speedLevel, 33L, 0, canPassBox)
         if (!cursor.moved) return false
-        val afterDist = abs(axisDelta(cursor.posX, minX, maxX)) +
-            abs(axisDelta(cursor.posY, minY, maxY))
+        val afterDist = abs(axisDelta(cursor.posX, minX, maxX)) + abs(axisDelta(cursor.posY, minY, maxY))
         if (afterDist >= beforeDist) return false
         val checkStart = max(0, invulnEndMs)
         return checkStart > 120 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, checkStart, 120)
@@ -391,12 +700,51 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
+        forbidKick: Boolean = false,
+        selfSlotId: Int = -1,
+        allowedKickBombId: Int = -1,
+        allowedKickDirIdx: Int = -1,
     ): Boolean {
+        if (wouldTriggerForbiddenKick(
+                hazard, posX, posY, remSubPx, dirIdx, speedLevel, canPassBox,
+                forbidKick, selfSlotId, allowedKickBombId, allowedKickDirIdx,
+            )
+        ) {
+            return false
+        }
         cursor.set(posX, posY, remSubPx)
         hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirIdx], speedLevel, 33L, 0, canPassBox)
         if (!cursor.moved) return false
         val checkStart = max(0, invulnEndMs)
         return checkStart > 100 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, checkStart, 100)
+    }
+
+    private fun wouldTriggerForbiddenKick(
+        hazard: BotHazardModel,
+        posX: Int,
+        posY: Int,
+        remSubPx: Long,
+        dirIdx: Int,
+        speedLevel: Int,
+        canPassBox: Boolean,
+        forbidKick: Boolean,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
+    ): Boolean {
+        if (!forbidKick || dirIdx !in 0..3) return false
+        val dir = BotHazardModel.DIR_ENUMS[dirIdx]
+        if (hazard.wouldStepTriggerUnintendedKick(
+                posX, posY, remSubPx, dir, speedLevel, 33L, 0, canPassBox,
+                selfSlotId, allowedKickBombId, allowedKickDirIdx,
+            )
+        ) {
+            return true
+        }
+        return hazard.wouldStepTriggerUnintendedKick(
+            posX, posY, remSubPx, dir, speedLevel, 45L, 0, canPassBox,
+            selfSlotId, allowedKickBombId, allowedKickDirIdx,
+        )
     }
 
     companion object {

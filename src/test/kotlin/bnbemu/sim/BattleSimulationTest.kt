@@ -2732,18 +2732,24 @@ class BattleSimulationTest {
         }
 
         // 1) 横向 1px 蹭边：弹道在第 3 行（y in [120, 159]）
+        // 敌人站在第 2 行列 4（gridRow=2, gridCol=4），posY=120 -> 包围盒 y in [81, 120]，与第 3 行重叠 1px，应挡在 (3, 3)
         assertEquals(3 to 3, runTankLaunchRight(enemyX = 160, enemyY = 120))
+        // 退回 1px：posY=119 -> 包围盒 y in [80, 119]，与第 3 行无重叠，直飞右墙 (3, 8)
         assertEquals(3 to 8, runTankLaunchRight(enemyX = 160, enemyY = 119))
+        // 敌人站在第 4 行列 4（gridRow=4, gridCol=4），posY=198 -> 包围盒 y in [159, 198]，与第 3 行重叠 1px，应挡在 (3, 3)
         assertEquals(3 to 3, runTankLaunchRight(enemyX = 160, enemyY = 198))
+        // 退回 1px：posY=199 -> 包围盒 y in [160, 199]，与第 3 行无重叠，直飞右墙 (3, 8)
         assertEquals(3 to 8, runTankLaunchRight(enemyX = 160, enemyY = 199))
 
-        // 2) 沿弹道远侧 1px 蹭边：提前一格停在 (3, 3)
+        // 2) 沿弹道远侧 1px 蹭边：敌人中心仍在列 5（gridCol=5），但 posX=199 -> 包围盒 x in [199, 238] 与列 4 [160, 199] 重叠 1px
+        //    src=列 3 [120, 159] 不重叠，dst=列 4 [160, 199] 重叠 -> 提前一格停在 (3, 3)
         assertEquals(3 to 3, runTankLaunchRight(enemyX = 199, enemyY = 159))
 
-        // 3) 跨在源格与目标格之间：overlapsSrc=true 被放行，直飞右墙 (3, 8)
+        // 3) 跨在源格与目标格之间：敌人站在炮口格与右侧格交界（posX=60，包围盒 x in [60, 99] 同时重叠列 1 和列 2）
+        //    按 CA.exe sub_55E32C：列 1->2 时 overlapsSrc=true 被放行；列 2->3 时 overlapsDst=false 不阻挡 -> 直飞右墙 (3, 8)
         assertEquals(3 to 8, runTankLaunchRight(enemyX = 60, enemyY = 159))
 
-        // 4) 踢泡同样遵循 40×40 包围盒
+        // 4) 踢泡同样遵循 40×40 包围盒与 BotHazardModel 一致
         val kickSim = BattleSimulation(
             width = 9,
             height = 7,
@@ -2756,7 +2762,9 @@ class BattleSimulationTest {
         kickSim.reset(
             initialTiles = openGrid(9, 7),
             slotSpecs = listOf(
+                // 踢泡者贴在水泡 (3, 2) 左侧
                 SimSlotSpec(slotId = 0, teamId = 0, spawnPosX = 40, spawnPosY = 159),
+                // 敌人在 (2, 5) 向下蹭入第 3 行 1px（gridRow=2, posY=120）
                 SimSlotSpec(slotId = 1, teamId = 1, spawnPosX = 200, spawnPosY = 120),
             ),
             startNowMs = 0L,
@@ -2772,11 +2780,28 @@ class BattleSimulationTest {
                 fuseMs = 2_800L,
             ),
         )
+        // 向右移动触发踢泡
         kickSim.slots[0].intentMove = BotMoveDirection.RIGHT
         repeat(8) { kickSim.step(30L) }
         val kickedBomb = kickSim.findBombById(1001)!!
         assertEquals(3, kickedBomb.gridRow)
         assertEquals(4, kickedBomb.gridCol, "踢泡应被第 2 行向下蹭入第 3 行 1px 的敌人挡在 (3, 4)")
+
+        // 验证 BotHazardModel.resolveSlideAt 与 BattleSimulation 结果完全一致
+        kickSim.reset(
+            initialTiles = openGrid(9, 7),
+            slotSpecs = listOf(
+                SimSlotSpec(slotId = 0, teamId = 0, spawnPosX = 40, spawnPosY = 159),
+                SimSlotSpec(slotId = 1, teamId = 1, spawnPosX = 200, spawnPosY = 120),
+            ),
+            startNowMs = 0L,
+        )
+        val hazard = bnbemu.server.bot.model.BotHazardModel()
+        val slideOut = bnbemu.server.sim.SimSlideResult()
+        assertTrue(hazard.build(kickSim.observationView(0)))
+        hazard.resolveSlideAt(slideOut, fromRow = 3, fromCol = 1, dir = BotMoveDirection.RIGHT, timeMs = 0, excludeSlotId = 0)
+        assertEquals(3, slideOut.farRow)
+        assertEquals(4, slideOut.farCol, "BotHazardModel.resolveSlideAt 应与 CA.exe sub_55E32C 40×40 包围盒阻挡一致")
     }
 
     @Test
