@@ -2778,4 +2778,43 @@ class BattleSimulationTest {
         assertEquals(3, kickedBomb.gridRow)
         assertEquals(4, kickedBomb.gridCol, "踢泡应被第 2 行向下蹭入第 3 行 1px 的敌人挡在 (3, 4)")
     }
+
+    @Test
+    fun `bubble touch uses 40x40 overlap area ge 400 matching CA exe 0x54E4EC`() {
+        // 1) 单轴对齐：|dx|=30 -> 40*10=400 命中；|dx|=31 -> 40*9=360 不命中
+        assertTrue(SimConfig.isBubbleTouchOverlap(120, 159, 150, 159))
+        assertFalse(SimConfig.isBubbleTouchOverlap(120, 159, 151, 159))
+
+        // 2) 45° 斜向：|dx|=|dy|=20 -> 20*20=400 命中；|dx|=|dy|=21 -> 19*19=361 不命中；(25,25) -> 225 不命中
+        assertTrue(SimConfig.isBubbleTouchOverlap(120, 159, 140, 179))
+        assertFalse(SimConfig.isBubbleTouchOverlap(120, 159, 141, 180))
+        assertFalse(SimConfig.isBubbleTouchOverlap(120, 159, 145, 184))
+
+        // 3) 仿真内核验证：斜向 (25, 25) 处于旧 32px 正方形内但面积仅 225 < 400，不得触发补刀；
+        //    靠近至 (20, 20) 面积 = 400 时立刻触发补刀
+        fun runStaticTouch(dx: Int, dy: Int): Boolean {
+            val sim = BattleSimulation(
+                width = 7,
+                height = 7,
+                config = SimConfig(bubbleTouchLockMs = 0L, trappedTimeoutMs = 7_000L, enableAutoOutcome = false),
+            )
+            sim.reset(
+                initialTiles = openGrid(7, 7),
+                slotSpecs = listOf(
+                    SimSlotSpec(slotId = 0, teamId = 0, spawnPosX = 120 + dx, spawnPosY = 159 + dy),
+                    SimSlotSpec(slotId = 1, teamId = 1, spawnPosX = 120, spawnPosY = 159),
+                ),
+                startNowMs = 0L,
+            )
+            assertTrue(sim.trapActor(1, x = 120, y = 159, attackerSlotId = 0))
+            sim.step(30L)
+            return !sim.slots[1].isAlive
+        }
+
+        assertFalse(runStaticTouch(dx = 31, dy = 0), "单轴 31px 交集面积 360 < 400，不得触发击杀")
+        assertTrue(runStaticTouch(dx = 30, dy = 0), "单轴 30px 交集面积 400 >= 400，应触发击杀")
+        assertFalse(runStaticTouch(dx = 25, dy = 25), "斜向 (25,25) 交集面积 225 < 400，不得触发击杀")
+        assertFalse(runStaticTouch(dx = 21, dy = 21), "斜向 (21,21) 交集面积 361 < 400，不得触发击杀")
+        assertTrue(runStaticTouch(dx = 20, dy = 20), "斜向 (20,20) 交集面积 400 >= 400，应触发击杀")
+    }
 }

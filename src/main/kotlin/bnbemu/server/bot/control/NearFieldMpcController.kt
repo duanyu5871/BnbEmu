@@ -390,7 +390,6 @@ internal class NearFieldMpcController {
         enemyTrappedRemMs: LongArray,
         enemyCount: Int,
     ): Int {
-        val rPx = SimConfig.TOUCH_RADIUS_PX
         for (i in 0 until allyCount) {
             if (!allyTrapped[i]) continue
             val tx = allyPosX[i]
@@ -398,7 +397,7 @@ internal class NearFieldMpcController {
             if (tx == 0 && ty == 0) continue
             val rem = allyTrappedRemMs[i]
             if (rem in 1L..timeMs.toLong()) continue
-            if (abs(tx - posX) <= rPx && abs(ty - posY) <= rPx) return 2
+            if (SimConfig.isBubbleTouchOverlap(posX, posY, tx, ty)) return 2
         }
         for (i in 0 until enemyCount) {
             if (!enemyTrapped[i]) continue
@@ -407,7 +406,7 @@ internal class NearFieldMpcController {
             if (tx == 0 && ty == 0) continue
             val rem = enemyTrappedRemMs[i]
             if (rem in 1L..timeMs.toLong()) continue
-            if (abs(tx - posX) <= rPx && abs(ty - posY) <= rPx) return 1
+            if (SimConfig.isBubbleTouchOverlap(posX, posY, tx, ty)) return 1
         }
         return 0
     }

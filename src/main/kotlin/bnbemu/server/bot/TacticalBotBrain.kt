@@ -813,6 +813,8 @@ class TacticalBotBrain(
                     maxX = navigator.urgentTouchMaxX,
                     minY = navigator.urgentTouchMinY,
                     maxY = navigator.urgentTouchMaxY,
+                    targetX = navigator.urgentTargetPosX,
+                    targetY = navigator.urgentTargetPosY,
                 )
                 urgentAction = true
             } else {
@@ -852,6 +854,8 @@ class TacticalBotBrain(
                         maxX = navigator.urgentTouchMaxX,
                         minY = navigator.urgentTouchMinY,
                         maxY = navigator.urgentTouchMaxY,
+                        targetX = navigator.urgentTargetPosX,
+                        targetY = navigator.urgentTargetPosY,
                     )
                     urgentAction = true
                 }

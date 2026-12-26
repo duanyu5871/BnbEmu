@@ -155,7 +155,10 @@ internal class RailMotionController {
     ): Int {
         val inRectX = selfPosX in plan.rectMinX..plan.rectMaxX
         val inRectY = selfPosY in plan.rectMinY..plan.rectMaxY
-        if (inRectX && inRectY) return -1
+        val hasTouchTarget = plan.touchTargetX >= 0 && plan.touchTargetY >= 0
+        val areaReached = !hasTouchTarget ||
+            SimConfig.isBubbleTouchOverlap(selfPosX, selfPosY, plan.touchTargetX, plan.touchTargetY)
+        if (inRectX && inRectY && areaReached) return -1
 
         val cols = hazard.cols
         val selfR = selfCell / cols
@@ -172,8 +175,27 @@ internal class RailMotionController {
             }
         }
 
-        val dx = axisDelta(selfPosX, plan.rectMinX, plan.rectMaxX)
-        val dy = axisDelta(selfPosY, plan.rectMinY, plan.rectMaxY)
+        val targetMinX: Int
+        val targetMaxX: Int
+        val targetMinY: Int
+        val targetMaxY: Int
+        if (inRectX && inRectY && !areaReached) {
+            // 已进入外包矩形但处于四角（overlapW * overlapH < 400）：继续向受困目标真实像素收敛直至面积达标
+            val aimX = plan.touchTargetX.coerceIn(plan.rectMinX, plan.rectMaxX)
+            val aimY = plan.touchTargetY.coerceIn(plan.rectMinY, plan.rectMaxY)
+            targetMinX = aimX
+            targetMaxX = aimX
+            targetMinY = aimY
+            targetMaxY = aimY
+        } else {
+            targetMinX = plan.rectMinX
+            targetMaxX = plan.rectMaxX
+            targetMinY = plan.rectMinY
+            targetMaxY = plan.rectMaxY
+        }
+
+        val dx = axisDelta(selfPosX, targetMinX, targetMaxX)
+        val dy = axisDelta(selfPosY, targetMinY, targetMaxY)
         val dirX = if (dx < 0) 0 else if (dx > 0) 2 else -1
         val dirY = if (dy < 0) 1 else if (dy > 0) 3 else -1
 
@@ -187,14 +209,16 @@ internal class RailMotionController {
             secondDir = dirX
         }
 
-        if (firstDir in 0..3 && canStepSafelyTowardRect(
-                hazard, selfPosX, selfPosY, selfRemSubPx, firstDir, speedLevel, canPassBox, invulnEndMs, plan,
+        if (firstDir in 0..3 && canStepSafelyTowardBounds(
+                hazard, selfPosX, selfPosY, selfRemSubPx, firstDir, speedLevel, canPassBox, invulnEndMs,
+                targetMinX, targetMaxX, targetMinY, targetMaxY,
             )
         ) {
             return firstDir
         }
-        if (secondDir in 0..3 && canStepSafelyTowardRect(
-                hazard, selfPosX, selfPosY, selfRemSubPx, secondDir, speedLevel, canPassBox, invulnEndMs, plan,
+        if (secondDir in 0..3 && canStepSafelyTowardBounds(
+                hazard, selfPosX, selfPosY, selfRemSubPx, secondDir, speedLevel, canPassBox, invulnEndMs,
+                targetMinX, targetMaxX, targetMinY, targetMaxY,
             )
         ) {
             return secondDir
@@ -332,7 +356,7 @@ internal class RailMotionController {
         return first
     }
 
-    private fun canStepSafelyTowardRect(
+    private fun canStepSafelyTowardBounds(
         hazard: BotHazardModel,
         posX: Int,
         posY: Int,
@@ -341,15 +365,18 @@ internal class RailMotionController {
         speedLevel: Int,
         canPassBox: Boolean,
         invulnEndMs: Int,
-        plan: MacroPlan,
+        minX: Int,
+        maxX: Int,
+        minY: Int,
+        maxY: Int,
     ): Boolean {
-        val beforeDist = abs(axisDelta(posX, plan.rectMinX, plan.rectMaxX)) +
-            abs(axisDelta(posY, plan.rectMinY, plan.rectMaxY))
+        val beforeDist = abs(axisDelta(posX, minX, maxX)) +
+            abs(axisDelta(posY, minY, maxY))
         cursor.set(posX, posY, remSubPx)
         hazard.stepKinematics(cursor, BotHazardModel.DIR_ENUMS[dirIdx], speedLevel, 33L, 0, canPassBox)
         if (!cursor.moved) return false
-        val afterDist = abs(axisDelta(cursor.posX, plan.rectMinX, plan.rectMaxX)) +
-            abs(axisDelta(cursor.posY, plan.rectMinY, plan.rectMaxY))
+        val afterDist = abs(axisDelta(cursor.posX, minX, maxX)) +
+            abs(axisDelta(cursor.posY, minY, maxY))
         if (afterDist >= beforeDist) return false
         val checkStart = max(0, invulnEndMs)
         return checkStart > 120 || !hazard.isHitboxUnsafeMsRange(cursor.posX, cursor.posY, checkStart, 120)

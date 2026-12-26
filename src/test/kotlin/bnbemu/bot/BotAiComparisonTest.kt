@@ -797,7 +797,7 @@ class BotAiComparisonTest {
                     initialTiles = Array(7 * 7) { InitialCellTile.EMPTY },
                     slotSpecs = listOf(
                         SimSlotSpec(slotId = 0, teamId = 0, spawnPosX = actorPos.first, spawnPosY = actorPos.second),
-                        SimSlotSpec(slotId = 1, teamId = 1, isSimulated = false, spawnPosX = targetPos.first, spawnPosY = targetPos.second),
+                        SimSlotSpec(slotId = 1, teamId = 1, isSimulated = true, spawnPosX = targetPos.first, spawnPosY = targetPos.second),
                     ),
                 )
                 finishSim.trapActor(1)

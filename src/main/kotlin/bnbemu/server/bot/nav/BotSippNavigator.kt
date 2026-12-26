@@ -98,6 +98,10 @@ internal class BotSippNavigator {
         private set
     var urgentTouchMaxY: Int = 0
         private set
+    var urgentTargetPosX: Int = -1
+        private set
+    var urgentTargetPosY: Int = -1
+        private set
 
     private fun ensureBuffers(cellCount: Int) {
         val states = cellCount * BotHazardModel.MAX_SAFE_INTERVALS_PER_CELL
@@ -1129,18 +1133,17 @@ internal class BotSippNavigator {
                 val tc = tCell % cols
                 if (abs(tr - r) + abs(tc - c) > 1) continue
 
-                // 计算在格 (r, c) 附近可合法站立且落入目标碰触框的像素交集矩形：
-                // - 若目标就在当前格 (tCell == cell)，留 3px 安全内缩，确保各档移速稳定踩入；
-                // - 若目标在相邻格 (tCell != cell)，仅当目标格自身存在近期火焰危险时才使用“隔格边缘 <=21px/<=9px 免伤探身”，
-                //   否则留给后续扩展到 tCell 的同格节点处理（避免在远距离冲刺时卡在 32px 临界边沿）。
+                // 计算在格 (r, c) 附近可合法站立且满足 CA.exe 0x0054E4EC 交集面积 >= 400 px² 的目标像素矩形：
+                // - 若目标就在当前格 (tCell == cell)，优先使用内接安全正方形 (radius = 18 -> 22² = 484 >= 400)，
+                //   避免停在 29×29 四角面积不足；贴墙退回单轴极限外包盒并由 RailMotionController 按面积继续收敛。
+                // - 若目标在相邻格 (tCell != cell)，仅当目标格自身存在近期火焰危险时才使用“隔格边缘免伤探身”，
+                //   并按实际可探入轴差反推另一轴所需对齐范围，确保 overlapW * overlapH >= 400。
                 val targetCellUnsafeSoon = hazard.isCellUnsafeMsRange(tCell, max(arriveMs, invulnEndMs), arriveMs + 800)
                 if (tCell != cell && !targetCellUnsafeSoon &&
                     hazard.isPassableAt(tCell, arriveMs, canPassBox, avoidObstacles = true)
                 ) {
                     continue
                 }
-                val margin = if (tCell == cell) 3 else 1
-                val radius = SimConfig.TOUCH_RADIUS_PX - margin
                 val maxBoardX = (cols - 1) * SimConfig.CELL_PX
                 val maxBoardY = rows * SimConfig.CELL_PX - 1
 
@@ -1155,17 +1158,62 @@ internal class BotSippNavigator {
                     if (tr < r) cellAllowMinY = (r * SimConfig.CELL_PX + 6).coerceAtLeast(SimConfig.MIN_POS_Y)
                 }
 
-                val rx0 = max(tx - radius, cellAllowMinX)
-                val rx1 = min(tx + radius, cellAllowMaxX)
-                val ry0 = max(ty - radius, cellAllowMinY)
-                val ry1 = min(ty + radius, cellAllowMaxY)
+                var rx0: Int
+                var rx1: Int
+                var ry0: Int
+                var ry1: Int
+                if (tCell == cell) {
+                    val safeSq = SimConfig.TOUCH_SQUARE_RADIUS_PX - 2
+                    rx0 = max(tx - safeSq, cellAllowMinX)
+                    rx1 = min(tx + safeSq, cellAllowMaxX)
+                    ry0 = max(ty - safeSq, cellAllowMinY)
+                    ry1 = min(ty + safeSq, cellAllowMaxY)
+                    if (rx0 > rx1 || ry0 > ry1) {
+                        val axisMax = SimConfig.TOUCH_MAX_AXIS_OFFSET_PX - 2
+                        rx0 = max(tx - axisMax, cellAllowMinX)
+                        rx1 = min(tx + axisMax, cellAllowMaxX)
+                        ry0 = max(ty - axisMax, cellAllowMinY)
+                        ry1 = min(ty + axisMax, cellAllowMaxY)
+                    }
+                } else if (tr == r) {
+                    val axisMax = SimConfig.TOUCH_MAX_AXIS_OFFSET_PX - 1
+                    rx0 = max(tx - axisMax, cellAllowMinX)
+                    rx1 = min(tx + axisMax, cellAllowMaxX)
+                    if (rx0 > rx1) continue
+                    val bestX = tx.coerceIn(rx0, rx1)
+                    val overlapW = SimConfig.CELL_PX - abs(tx - bestX)
+                    if (overlapW <= 0) continue
+                    val reqH = (SimConfig.TOUCH_MIN_OVERLAP_AREA_PX2 + overlapW - 1) / overlapW
+                    if (reqH > SimConfig.CELL_PX) continue
+                    val maxDy = (SimConfig.CELL_PX - reqH).coerceAtLeast(0)
+                    ry0 = max(ty - maxDy, cellAllowMinY)
+                    ry1 = min(ty + maxDy, cellAllowMaxY)
+                } else {
+                    val axisMax = SimConfig.TOUCH_MAX_AXIS_OFFSET_PX - 1
+                    ry0 = max(ty - axisMax, cellAllowMinY)
+                    ry1 = min(ty + axisMax, cellAllowMaxY)
+                    if (ry0 > ry1) continue
+                    val bestY = ty.coerceIn(ry0, ry1)
+                    val overlapH = SimConfig.CELL_PX - abs(ty - bestY)
+                    if (overlapH <= 0) continue
+                    val reqW = (SimConfig.TOUCH_MIN_OVERLAP_AREA_PX2 + overlapH - 1) / overlapH
+                    if (reqW > SimConfig.CELL_PX) continue
+                    val maxDx = (SimConfig.CELL_PX - reqW).coerceAtLeast(0)
+                    rx0 = max(tx - maxDx, cellAllowMinX)
+                    rx1 = min(tx + maxDx, cellAllowMaxX)
+                }
                 if (rx0 > rx1 || ry0 > ry1) continue
 
-                // 取矩形内最靠近当前参考点的代表落点校验真实 32×15 受火与脱身时间
+                // 取矩形内最靠近当前参考点的代表落点校验真实 40×40 交集面积、32×15 受火与脱身时间
                 val refX = if (cell == startCell && firstDir < 0 && startPosX >= 0) startPosX else cx
                 val refY = if (cell == startCell && firstDir < 0 && startPosX >= 0) startPosY else cy
-                val landX = refX.coerceIn(rx0, rx1)
-                val landY = refY.coerceIn(ry0, ry1)
+                var landX = refX.coerceIn(rx0, rx1)
+                var landY = refY.coerceIn(ry0, ry1)
+                if (!SimConfig.isBubbleTouchOverlap(landX, landY, tx, ty)) {
+                    landX = tx.coerceIn(rx0, rx1)
+                    landY = ty.coerceIn(ry0, ry1)
+                    if (!SimConfig.isBubbleTouchOverlap(landX, landY, tx, ty)) continue
+                }
                 val baseMs = if (cell == startCell && firstDir < 0 && startPosX >= 0) 0 else arriveMs
                 val microMs = BotHazardModel.pxToDurationMs(abs(landX - refX) + abs(landY - refY), speedLevel)
                 val touchMs = baseMs + microMs
@@ -1195,6 +1243,8 @@ internal class BotSippNavigator {
                     urgentTouchMaxX = rx1
                     urgentTouchMinY = ry0
                     urgentTouchMaxY = ry1
+                    urgentTargetPosX = tx
+                    urgentTargetPosY = ty
                 }
             }
 

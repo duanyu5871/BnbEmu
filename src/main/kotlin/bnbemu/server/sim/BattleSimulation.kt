@@ -853,9 +853,11 @@ class BattleSimulation(
         }
         val clampedDt = dtMs.coerceIn(1L, 200L)
         val dir = slot.intentMove
+        val prevX = slot.posX
+        val prevY = slot.posY
         applyMovement(slot, dir, clampedDt, sink)
         handleGroundInteractions(slot, sink)
-        handleTouchTrappedTargets(slot, sink)
+        handleTouchTrappedTargets(slot, sink, prevX = prevX, prevY = prevY)
     }
 
     private fun resetPushState(slot: SimSlotState) {
@@ -1148,18 +1150,23 @@ class BattleSimulation(
             !slot.isReleaseAnimLocked(nowMs) &&
             !slot.hasPendingSpringLanding()
 
-    private fun handleTouchTrappedTargets(actor: SimSlotState, sink: BattleEventSink?) {
+    private fun handleTouchTrappedTargets(
+        actor: SimSlotState,
+        sink: BattleEventSink?,
+        prevX: Int = actor.posX,
+        prevY: Int = actor.posY,
+    ) {
         if (!canTouchTrappedBubble(actor)) return
         for (target in slots) {
             if (target.slotId == actor.slotId || !target.hasSeat || !target.isAlive || !target.isTrapped) continue
             if (target.posX == 0 && target.posY == 0) continue
             if (target.isBubbleTouchLocked(nowMs, config.bubbleTouchLockMs)) continue
-            if (abs(target.posX - actor.posX) <= SimConfig.TOUCH_RADIUS_PX &&
-                abs(target.posY - actor.posY) <= SimConfig.TOUCH_RADIUS_PX
-            ) {
+            if (SimConfig.isBubbleTouchSweptOverlap(prevX, prevY, actor.posX, actor.posY, target.posX, target.posY)) {
                 if (target.teamId == actor.teamId) {
                     rescueActor(target.slotId, saverSlotId = actor.slotId, x = target.posX, y = target.posY, sink = sink)
-                } else {
+                } else if (target.isSimulated) {
+                    // 非仿真角色（真人玩家）的死亡由客户端本地 0x54E4EC 权威判定并经 op 112 action=0x40 上报；
+                    // 客户端收到针对本机槽位的 op 146 state=4 不会摘除角色，若服务端提前判死会导致提前结算而客户端继续跑气泡倒计时。
                     killActor(target.slotId, killerSlotId = actor.slotId, sink = sink)
                 }
             }
@@ -1171,9 +1178,7 @@ class BattleSimulation(
             for (other in slots) {
                 if (other.slotId == actor.slotId || !canTouchTrappedBubble(other)) continue
                 if (other.posX == 0 && other.posY == 0) continue
-                if (abs(other.posX - actor.posX) <= SimConfig.TOUCH_RADIUS_PX &&
-                    abs(other.posY - actor.posY) <= SimConfig.TOUCH_RADIUS_PX
-                ) {
+                if (SimConfig.isBubbleTouchOverlap(other.posX, other.posY, actor.posX, actor.posY)) {
                     if (other.teamId == actor.teamId) {
                         rescueActor(actor.slotId, saverSlotId = other.slotId, x = actor.posX, y = actor.posY, sink = sink)
                     } else {

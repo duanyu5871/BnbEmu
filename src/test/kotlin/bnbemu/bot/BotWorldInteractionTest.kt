@@ -284,7 +284,7 @@ class BotWorldInteractionTest {
     }
 
     @Test
-    fun `ally bot rescues trapped human and enemy bot kills trapped human`() {
+    fun `ally bot rescues trapped human while enemy bot defers human kill to client op112 0x40`() {
         val villageRef = MapCatalog.refByName("Village10")!!
         val villageTpl = MapCatalog.byName.getValue("Village10")
         val openCell = (0 until villageTpl.height).asSequence().flatMap { r ->
@@ -346,7 +346,7 @@ class BotWorldInteractionTest {
         saveBuf.Decode2
         assertEquals(0, saveBuf.Decode1, "队友触碰救援 op 146 state=3 尾字节 grantInvuln 必须为 0（非 saverSlot）")
 
-        // 场景 B：敌方 Bot 碰触受困真人 -> 破泡击杀 (op 159 + op 146 state=5)
+        // 场景 B：敌方 Bot 碰触受困真人 -> 不由服务端抢跑击杀，等待客户端本地判定后发 op 112 action=0x40
         Room.leave()
         val roomB = createNormalPvpRoom()
         val enemySlot = roomB.addServerBot(color = 3, brainId = "test_static_touch")!!
@@ -376,8 +376,18 @@ class BotWorldInteractionTest {
         runnerB.tick(nowMs = 1_810L, dtMs = 30L)
         assertTrue(battleB.slotState(0)!!.isTrapped, "进泡 810ms (27 帧) 仍在 840ms 碰触锁内，敌方 Bot 不应提前击杀")
 
+        // 满 840ms 后敌方 Bot 重叠也不得由服务端直接判死真人，避免提前发 op 159 / op 146 导致客户端继续跑泡倒计时
         runnerB.tick(nowMs = 1_840L, dtMs = 30L)
-        assertEquals(SlotMatchState.DEAD, battleB.slotState(0)!!.matchState, "敌方 Bot 碰触受困真人应在 840ms 后击杀")
+        assertEquals(SlotMatchState.ALIVE, battleB.slotState(0)!!.matchState, "敌方 Bot 碰触受困真人不得由服务端直接击杀")
+        assertTrue(battleB.slotState(0)!!.isTrapped, "受困真人应保持受困态直到客户端上报死亡或脱困")
+        val preReportOps = drainPackets().map { it.first }
+        assertTrue(159 !in preReportOps && 146 !in preReportOps, "客户端上报 op 112 action=0x40 前不应广播阵亡包")
+
+        // 客户端实际发来 op 112 action=0x40 死亡上报后，服务端正常置死并广播 op 159 + op 146
+        with(BomberActionReq) {
+            encodeReq { Encode1(0x40 or 0); Encode2(px.first); Encode2(px.second); Encode1(enemySlot); Encode1(0) }.handle(cs)
+        }
+        assertEquals(SlotMatchState.DEAD, battleB.slotState(0)!!.matchState, "收到客户端 op 112 action=0x40 后应正常置死")
         val killOps = drainPackets().map { it.first }
         assertTrue(159 in killOps && 146 in killOps)
     }

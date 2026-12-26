@@ -30,12 +30,14 @@ internal class MacroPlan {
     var goalCell: Int = -1
     var preferredFirstDir: Int = -1
 
-    // TOUCH_RECT 模式参数（含接近站位格与目标像素框）
+    // TOUCH_RECT 模式参数（含接近站位格、目标像素框与受困目标真实像素坐标）
     var approachCell: Int = -1
     var rectMinX: Int = 0
     var rectMaxX: Int = 0
     var rectMinY: Int = 0
     var rectMaxY: Int = 0
+    var touchTargetX: Int = -1
+    var touchTargetY: Int = -1
 
     // PUSH_BOX 模式参数
     var pushStandCell: Int = -1
@@ -116,6 +118,8 @@ internal class MacroPlan {
         maxX: Int,
         minY: Int,
         maxY: Int,
+        targetX: Int = -1,
+        targetY: Int = -1,
     ) {
         mode = Mode.TOUCH_RECT
         preferredFirstDir = firstDir
@@ -127,6 +131,8 @@ internal class MacroPlan {
         this.rectMaxX = maxOf(minX, maxX)
         this.rectMinY = minOf(minY, maxY)
         this.rectMaxY = maxOf(minY, maxY)
+        this.touchTargetX = targetX
+        this.touchTargetY = targetY
         isUrgentOrDanger = true
     }
 

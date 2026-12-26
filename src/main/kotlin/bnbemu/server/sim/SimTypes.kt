@@ -127,10 +127,66 @@ data class SimConfig(
         const val CELL_PX = 40
         const val DEFAULT_BOARD_COLS = 15
         const val DEFAULT_BOARD_ROWS = 13
-        const val TOUCH_RADIUS_PX = 32
+        /**
+         * 受困水泡碰触（救援队友 / 补刀敌人）最小重叠面积（px²）。
+         * 对齐 CA.exe `CGameStage_CheckBomberBubbleAndTouch` (`0x0054E4EC`)：
+         * 双方均为 `40×40` 盒（碰触者按上一帧到本帧扫掠），经 `sub_75B630` 求交集后要求 `overlapW * overlapH >= 400`（`1600 px²` 的 1/4）。
+         */
+        const val TOUCH_MIN_OVERLAP_AREA_PX2 = 400
+        /** 单轴完全对齐（另一轴差 0）时的最大碰触轴差：`40 * (40 - 30) = 400`。 */
+        const val TOUCH_MAX_AXIS_OFFSET_PX = CELL_PX - TOUCH_MIN_OVERLAP_AREA_PX2 / CELL_PX
+        /** 45° 对角线（`|dx| == |dy|`）时的最大碰触轴差：`(40 - 20)² = 400`（亦即内接安全正方形半径）。 */
+        const val TOUCH_SQUARE_RADIUS_PX = 20
+        /** 兼容旧引用的单轴极限碰触半径（等价于 [TOUCH_MAX_AXIS_OFFSET_PX] = 30px）。 */
+        const val TOUCH_RADIUS_PX = TOUCH_MAX_AXIS_OFFSET_PX
         const val MAX_SUBSTEP_PX = 16
         const val MIN_POS_X = 0
         const val MIN_POS_Y = CELL_PX - 1
+
+        /**
+         * 判定两静止角色是否满足 CA.exe `0x0054E4EC` 受困水泡碰触重叠面积条件（`overlapW * overlapH >= minAreaPx2`）。
+         */
+        fun isBubbleTouchOverlap(
+            ax: Int,
+            ay: Int,
+            bx: Int,
+            by: Int,
+            minAreaPx2: Int = TOUCH_MIN_OVERLAP_AREA_PX2,
+        ): Boolean {
+            val overlapW = CELL_PX - kotlin.math.abs(ax - bx)
+            if (overlapW <= 0) return false
+            val overlapH = CELL_PX - kotlin.math.abs(ay - by)
+            if (overlapH <= 0) return false
+            return overlapW * overlapH >= minAreaPx2
+        }
+
+        /**
+         * 判定触碰者从 `(prevX, prevY)` 移动至 `(curX, curY)` 的单帧扫掠 `40×40` 盒与受困目标 `(targetX, targetY)`
+         * 的 `40×40` 盒交集面积是否达到 `minAreaPx2`（精确对齐 CA.exe `0x0054E4EC` + `sub_75B630`）。
+         */
+        fun isBubbleTouchSweptOverlap(
+            prevX: Int,
+            prevY: Int,
+            curX: Int,
+            curY: Int,
+            targetX: Int,
+            targetY: Int,
+            minAreaPx2: Int = TOUCH_MIN_OVERLAP_AREA_PX2,
+        ): Boolean {
+            val aMinX = minOf(prevX, curX)
+            val aMaxX = maxOf(prevX, curX) + CELL_PX
+            val aMinY = minOf(prevY, curY) - (CELL_PX - 1)
+            val aMaxY = maxOf(prevY, curY) + 1
+            val bMinX = targetX
+            val bMaxX = targetX + CELL_PX
+            val bMinY = targetY - (CELL_PX - 1)
+            val bMaxY = targetY + 1
+            val overlapW = minOf(aMaxX, bMaxX) - maxOf(aMinX, bMinX)
+            if (overlapW <= 0) return false
+            val overlapH = minOf(aMaxY, bMaxY) - maxOf(aMinY, bMinY)
+            if (overlapH <= 0) return false
+            return overlapW * overlapH >= minAreaPx2
+        }
 
         /**
          * 水泡第二段碰撞四边内缩像素（对齐 CA.exe `sub_4636D2`）：
