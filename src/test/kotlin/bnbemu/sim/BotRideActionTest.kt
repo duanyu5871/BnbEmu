@@ -410,18 +410,26 @@ class BotRideActionTest {
     }
 
     @Test
-    fun `已骑乘 Bot 踩到第二个载具道具不换乘也不重触发上马硬直`() {
+    fun `已骑乘 Bot 踩到第二个载具道具会吃掉浪费但不换乘也不重触发上马硬直`() {
         val sim = newSim()
         val slot = sim.slot(0)!!
         sim.applyItemToSlot(0, 25) // 飞艇 (cannotEatItem=true)，改用非飞艇载具测试地面拾取
         sim.setRiding(0, riding = true, vehicleItemType = 36) // 坦克 (cannotEatItem=false)
         sim.board.addGroundItem(itemSeq = 905, row = slot.gridRow, col = slot.gridCol, itemType = 33, nowMs = sim.nowMs)
 
+        val picked = mutableListOf<String>()
+        val sink = object : BattleEventSink {
+            override fun onItemPicked(slotId: Int, row: Int, col: Int, itemSeq: Int, itemType: Int) {
+                picked += "$slotId:$row:$col:$itemSeq:$itemType"
+            }
+        }
+
         sim.setIntent(0, BotMoveDirection.NONE, placeBomb = false)
-        sim.stepSingleActorIntent(0, 33L)
+        sim.stepSingleActorIntent(0, 33L, sink)
 
         assertEquals(36, sim.vehicleItemType(0), "已骑乘时不得被第二个地面载具替换（对齐 sub_460990）")
-        assertEquals(905, sim.board.itemSeqAt(slot.gridRow, slot.gridCol), "地面载具应保留在原地")
+        assertEquals(-1, sim.board.itemSeqAt(slot.gridRow, slot.gridCol), "原版行为应吃掉并浪费地面载具道具")
+        assertEquals(listOf("0:${slot.gridRow}:${slot.gridCol}:905:33"), picked, "应触发拾取事件以同步移除地面载具")
         assertFalse(sim.isRideAnimLocked(0), "未发生新上马时不应触发上马硬直")
     }
 

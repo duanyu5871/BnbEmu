@@ -1118,10 +1118,12 @@ class BattleSimulation(
             val itemSeq = board.itemSeqAt(r, c)
             if (itemSeq >= 0) {
                 val itemType = board.itemTypeAt(r, c)
-                val blockedByVehicleState = itemType >= 0 &&
+                // 原版行为：骑乘非飞艇载具踩到地面载具道具时，同样触发拾取（消费掉道具并广播 op 143），
+                // 但 eatGroundItem 内在 wasRiding == true 时不换乘也不触发上马硬直，相当于浪费该载具道具。
+                val blockedByDismountInvuln = itemType >= 0 &&
                     BattleAttrCatalog.isVehicleItem(itemType) &&
-                    (slot.isRiding || nowMs < slot.dismountInvulnUntilMs)
-                if (!blockedByVehicleState) {
+                    nowMs < slot.dismountInvulnUntilMs
+                if (!blockedByDismountInvuln) {
                     eatGroundItem(slot.slotId, r, c, itemSeq, itemType, sink)
                 }
             }
