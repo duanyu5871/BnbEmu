@@ -920,7 +920,7 @@ class Room(
     }
 
     companion object {
-        const val DEFAULT_SESSION_ID = 75
+        const val DEFAULT_SESSION_ID = 54
 
         /** S→C op 111 StartGameResult 拒绝码（CA.exe sub_5285BD）。 */
         const val START_ERR_NOT_ALL_READY = 2

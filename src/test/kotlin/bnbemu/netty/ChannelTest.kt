@@ -334,16 +334,16 @@ class ChannelTest {
         Channel.current.enterUser(profile, cs)
 
         try {
-            // mapNo=0x0A, index=2 -> Baby-Channel
+            // mapNo=0x0A 对应 Normal(index=0) / Ranked(index=1)，取 index=1 验证子序号生效
             val buf = Unpooled.buffer().apply {
                 SendPacketBase(this).apply {
                     Encode1(0x0A)
-                    Encode4(2)
+                    Encode4(1)
                 }
             }
             with(ReqConnectToSvr) { buf.handle(cs) }
 
-            assertEquals("Baby-Channel", Channel.current.name)
+            assertEquals("Ranked", Channel.current.name)
             assertEquals(0x0A, Channel.current.channelId)
             assertEquals(0, Channel.current.onlineCount, "切换频道应清理旧频道在线状态")
             assertNull(Room.current)
