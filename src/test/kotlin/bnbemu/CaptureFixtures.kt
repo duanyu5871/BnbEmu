@@ -4,7 +4,7 @@ import bnbemu.domain.CharacterRules
 import bnbemu.domain.CharacterType
 import bnbemu.domain.EquipSlot
 import bnbemu.domain.MAX_SESSION_SLOTS
-import bnbemu.domain.StarterKit
+import bnbemu.domain.UserItemEntry
 import bnbemu.netty.toBA
 import bnbemu.packet.battle.GameResultSlotSnapshot
 import bnbemu.packet.battle.GameStartSlotConfig
@@ -39,9 +39,17 @@ object CaptureFixtures {
         ),
     )
 
-    /** 初始穿戴条目清单 (基于 StarterKit.defaultInventory) */
+    /** 回归测试用穿戴条目清单 (装备蓝妹妹进阶卡 @ CHAR_DECO) */
     fun defaultUserInventoryItems(): List<UserInventoryEntry> =
-        inventoryEntries(StarterKit.defaultInventory())
+        inventoryEntries(
+            listOf(
+                UserItemEntry(
+                    itemId = CharacterRules.MARID_EVO_CARD_ITEM_ID,
+                    count = 1,
+                    equipSlot = CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT,
+                ),
+            ),
+        )
 
     val DEFAULT_USER_INVENTORY_ITEMS: List<UserInventoryEntry> = defaultUserInventoryItems()
 

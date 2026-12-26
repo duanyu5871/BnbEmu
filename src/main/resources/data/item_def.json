@@ -7337,6 +7337,12 @@
     {"item_id":91000111,"category":33,"name":"Item/DoubleLucci01","skin_id":0,"target_char_id":0,"param":0,"desc":"Double Lucci (1 Day)","flags":0,"status":1},
     {"item_id":91000112,"category":33,"name":"Item/DoubleLucci07","skin_id":0,"target_char_id":0,"param":0,"desc":"Double Lucci (7 Days)","flags":0,"status":1},
     {"item_id":91000113,"category":36,"name":"Item/UserTitle","skin_id":0,"target_char_id":0,"param":0,"desc":"User Title","flags":0,"status":1},
-    {"item_id":91000114,"category":41,"name":"Item/ItemAvatarCoupon","skin_id":0,"target_char_id":0,"param":0,"desc":"Avatar Coupon","flags":0,"status":1}
+    {"item_id":91000114,"category":41,"name":"Item/ItemAvatarCoupon","skin_id":0,"target_char_id":0,"param":0,"desc":"Avatar Coupon","flags":0,"status":1},
+    {"item_id":1610,"category":16,"name":"Item/CharDeco","skin_id":10,"target_char_id":4,"param":1,"desc":"Posh Evie Upgrade","flags":0,"status":1},
+    {"item_id":1611,"category":16,"name":"Item/CharDeco","skin_id":11,"target_char_id":7,"param":1,"desc":"Luxury Kephi Upgrade","flags":0,"status":1},
+    {"item_id":1612,"category":16,"name":"Item/CharDeco","skin_id":12,"target_char_id":6,"param":1,"desc":"Super Uni Upgrade","flags":0,"status":1},
+    {"item_id":1614,"category":16,"name":"Item/CharDeco","skin_id":14,"target_char_id":0,"param":1,"desc":"Super Dao Upgrade","flags":0,"status":1},
+    {"item_id":1617,"category":16,"name":"Item/CharDeco","skin_id":17,"target_char_id":2,"param":1,"desc":"Super Moss Upgrade","flags":0,"status":1},
+    {"item_id":1618,"category":16,"name":"Item/CharDeco","skin_id":18,"target_char_id":1,"param":1,"desc":"Super Diz Upgrade","flags":0,"status":1}
   ]
 }

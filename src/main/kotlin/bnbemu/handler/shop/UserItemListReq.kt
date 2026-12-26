@@ -1,6 +1,5 @@
 package bnbemu.handler.shop
 
-import bnbemu.domain.StarterKit
 import bnbemu.netty.PKTHandler
 import bnbemu.packet.user.UserInventory
 import bnbemu.packet.user.inventoryEntries
@@ -16,7 +15,7 @@ import org.tinylog.kotlin.Logger
 // ⚠️ 这里同样是「全量真相」：直接从玩家统一库存读取，保证与进频道完全一致。
 val UserItemListReq = PKTHandler { c ->
     val player = c.player
-    val rawInventory = player?.inventory ?: StarterKit.defaultInventory()
+    val rawInventory = player?.inventory.orEmpty()
     val inventory = inventoryEntries(rawInventory)
     if (player != null) {
         Logger.info(

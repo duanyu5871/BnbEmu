@@ -68,12 +68,24 @@ class CharSelectSyncTest {
         assertEquals(15, daoDef!!.category)
         assertEquals("Dao", daoDef.name)
 
-        // 进阶卡 2082 必须启用为 cat=16 (sub_67884E(16)==6), 目标基础角色 4 (Marid) -> skinId 10
+        // 原版 2082 必须保持为 Butterfly Wings (cat=12, skinId=-1, targetCharId=4, param=1)，不再被进阶卡覆写
+        val wings = ItemDefCatalog.find(2082)
+        assertNotNull(wings, "2082 Butterfly Wings 定义应存在")
+        assertEquals(12, wings!!.category)
+        assertEquals(-1, wings.skinId)
+        assertEquals(4, wings.targetCharId)
+        assertEquals(1, wings.param)
+
+        // 蓝妹妹进阶卡独立为 1610: cat=16 (sub_67884E(16)==6), 目标基础角色 4 (Marid) -> skinId 10
         val maridEvo = ItemDefCatalog.find(CharacterRules.MARID_EVO_CARD_ITEM_ID)
         assertNotNull(maridEvo)
         assertEquals(0x10, maridEvo!!.category)
         assertEquals(4, maridEvo.targetCharId)
         assertEquals(10, maridEvo.skinId)
+        assertNotNull(
+            bnbemu.data.ShopCatalogData.findByProdId(CharacterRules.MARID_EVO_CARD_ITEM_ID),
+            "蓝妹妹进阶卡应上架商城供玩家购买",
+        )
     }
 
     @Test
@@ -96,16 +108,41 @@ class CharSelectSyncTest {
         val user = PlayerService.registerProfile(PlayerProfile(USER_ID + 1, "char_t2", "tester"))
         cs.playerId = user.userId
 
-        val buf = Unpooled.wrappedBuffer(userInfoReqPayload(listOf(4)))
-        with(UserInfoReq) { buf.handle(cs) }
-        assertEquals(10, user.bomber, "蓝蓝 (4) 与 op 87 同约定映射到进阶形态 10")
+        // 未购买并装备进阶卡时，选 4 保持普通蓝蓝 (4)
+        val bufBefore = Unpooled.wrappedBuffer(userInfoReqPayload(listOf(4)))
+        with(UserInfoReq) { bufBefore.handle(cs) }
+        assertEquals(4, user.bomber, "未装备进阶卡时蓝蓝 (4) 不应自动映射到 10")
+
+        // 购买并装备进阶卡后，选 4 映射到进阶形态 10 (蓝妹妹)
+        val evoCard = bnbemu.data.ShopCatalogData.findByProdId(CharacterRules.MARID_EVO_CARD_ITEM_ID)!!
+        assertTrue(PlayerService.purchaseCatalogItem(user.userId, evoCard).success)
+        PlayerService.applyEquipChange(
+            user.userId,
+            listOf(bnbemu.domain.EquipChangeEntry(CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT, evoCard.itemId)),
+        )
+        val bufAfter = Unpooled.wrappedBuffer(userInfoReqPayload(listOf(4)))
+        with(UserInfoReq) { bufAfter.handle(cs) }
+        assertEquals(10, user.bomber, "装备进阶卡后蓝蓝 (4) 与 op 87 同约定映射到进阶形态 10")
     }
 
     @Test
     fun testJoinSessionSyncsSelectedCharacterViaOp20AndOp60() {
         val ch = EmbeddedChannel()
         val cs = ClientSocket()
-        val user = PlayerService.registerProfile(PlayerProfile(USER_ID + 2, "char_t3", "tester"))
+        val user = PlayerService.registerProfile(
+            PlayerProfile(
+                USER_ID + 2,
+                "char_t3",
+                "tester",
+                inventory = listOf(
+                    bnbemu.domain.UserItemEntry(
+                        itemId = CharacterRules.MARID_EVO_CARD_ITEM_ID,
+                        count = 1,
+                        equipSlot = CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT,
+                    ),
+                ),
+            ),
+        )
         cs.playerId = user.userId
         ch.pipeline().addLast(cs)
 
@@ -172,7 +209,21 @@ class CharSelectSyncTest {
     fun testProfileExcludesFakeCharCardAndKeepsBomber() {
         val ch = EmbeddedChannel()
         val cs = ClientSocket()
-        val user = PlayerService.registerProfile(PlayerProfile(USER_ID + 3, "char_t4", "tester", bomber = 7))
+        val user = PlayerService.registerProfile(
+            PlayerProfile(
+                USER_ID + 3,
+                "char_t4",
+                "tester",
+                bomber = 7,
+                inventory = listOf(
+                    bnbemu.domain.UserItemEntry(
+                        itemId = CharacterRules.MARID_EVO_CARD_ITEM_ID,
+                        count = 1,
+                        equipSlot = CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT,
+                    ),
+                ),
+            ),
+        )
         cs.playerId = user.userId
         ch.pipeline().addLast(cs)
 

@@ -28,7 +28,21 @@ class LobbyReturnTest {
     fun testJoinSessionReqWithSelectedBomberBoz() {
         val ch = EmbeddedChannel()
         val client = ClientSocket()
-        val user = PlayerService.registerProfile(PlayerProfile(9401, "lobby_t1", "ffdf", bomber = 5)) // 玩家在大厅/房间选了宝宝
+        val user = PlayerService.registerProfile(
+            PlayerProfile(
+                9401,
+                "lobby_t1",
+                "ffdf",
+                bomber = 5,
+                inventory = listOf(
+                    bnbemu.domain.UserItemEntry(
+                        itemId = CharacterRules.MARID_EVO_CARD_ITEM_ID,
+                        count = 1,
+                        equipSlot = CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT,
+                    ),
+                ),
+            ),
+        ) // 玩家在大厅/房间选了宝宝，并穿戴了蓝妹妹进阶卡
         client.playerId = user.userId
         ch.pipeline().addLast(client)
 
@@ -77,7 +91,21 @@ class LobbyReturnTest {
     fun testSendUserInfoInLobbyAfterReturnWithBoz() {
         val ch = EmbeddedChannel()
         val client = ClientSocket()
-        val user = PlayerService.registerProfile(PlayerProfile(9402, "lobby_t2", "ffdf", bomber = 5)) // 玩家当前选定角色为宝宝 (5)
+        val user = PlayerService.registerProfile(
+            PlayerProfile(
+                9402,
+                "lobby_t2",
+                "ffdf",
+                bomber = 5,
+                inventory = listOf(
+                    bnbemu.domain.UserItemEntry(
+                        itemId = CharacterRules.MARID_EVO_CARD_ITEM_ID,
+                        count = 1,
+                        equipSlot = CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT,
+                    ),
+                ),
+            ),
+        ) // 玩家当前选定角色为宝宝 (5)，并穿戴了蓝妹妹进阶卡
         client.playerId = user.userId
         ch.pipeline().addLast(client)
 

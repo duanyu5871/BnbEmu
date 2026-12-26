@@ -202,17 +202,6 @@ object ItemDefCatalog {
                 else -> list += e
             }
         }
-
-        // 进阶角色卡 2082：把分类改写成 16（大类 6 → 复合槽 6×24+4 = 148），
-        // 与客户端 sub_67884E(16) == 6 的落槽规则一致（见 docs/agents-notes-equip.md）。
-        val idx2082 = list.indexOfFirst { it.itemId == CharacterRules.MARID_EVO_CARD_ITEM_ID }
-        if (idx2082 != -1) {
-            list[idx2082] = list[idx2082].copy(
-                category = ItemCategory.ADVANCE_CARD,
-                skinId = 10,
-                targetCharId = 4,
-            )
-        }
         return list
     }
 

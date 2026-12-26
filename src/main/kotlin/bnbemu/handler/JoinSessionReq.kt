@@ -2,7 +2,6 @@ package bnbemu.handler
 
 import bnbemu.utils.debugMode
 import bnbemu.domain.DEFAULT_LUCCI
-import bnbemu.domain.StarterKit
 import bnbemu.netty.PKTHandler
 import bnbemu.packet.ChannelsGameState
 import bnbemu.packet.ChatMessage
@@ -66,7 +65,7 @@ val JoinSessionReq = PKTHandler { c ->
     //   C→S op 273 记录下来的装备（背景/旗帜/边框/气泡/特效…）用**真实槽位**下发，
     //   否则回大厅时会被这次清空重建抹掉（表现为「背景自动取消装备」）。
     val bomber = player?.bomber ?: 0
-    val rawInventory = player?.inventory ?: StarterKit.defaultInventory()
+    val rawInventory = player?.inventory.orEmpty()
     val inventory = inventoryEntries(rawInventory)
     val bag = player?.items.orEmpty()
     val equips = player?.equips.orEmpty()

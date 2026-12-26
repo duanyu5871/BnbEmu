@@ -6,7 +6,6 @@ import bnbemu.domain.CharacterRules
 import bnbemu.domain.EquipChangeEntry
 import bnbemu.domain.EquipSlot
 import bnbemu.domain.PlayerProfile
-import bnbemu.domain.StarterKit
 import bnbemu.domain.UserItemEntry
 import bnbemu.service.PlayerService
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -57,10 +56,8 @@ class SqlitePlayerRepositoryTest {
             assertEquals(10001, bob.userId)
             assertEquals(alice, repo.findByUsername("ALICE"))
             assertEquals(alice, repo.findByCharName("alice"))
-            assertEquals(
-                CharacterRules.MARID_EVO_CARD_ITEM_ID,
-                alice.equips[StarterKit.CHAR_DECO_COMPOSITE_SLOT],
-            )
+            assertTrue(alice.inventory.isEmpty())
+            assertTrue(alice.equips.isEmpty())
         } finally {
             repo.close()
         }
@@ -92,10 +89,18 @@ class SqlitePlayerRepositoryTest {
         PlayerService.chargeCash(aliceId, 8000)
         val bomb655 = ShopCatalogData.findByProdId(930000655)!!
         val speakerBundle = ShopCatalogData.findByProdId(1000806)!!
+        val maridEvoCard = ShopCatalogData.findByProdId(CharacterRules.MARID_EVO_CARD_ITEM_ID)!!
         assertTrue(PlayerService.purchaseCatalogItem(aliceId, bomb655).success)
         assertTrue(PlayerService.purchaseCatalogItem(aliceId, speakerBundle).success)
+        assertTrue(PlayerService.purchaseCatalogItem(aliceId, maridEvoCard).success)
 
-        // 把 2082 进阶卡脱回背包，同时穿戴 Bomb 655 (大类10, 子槽14 -> 复合槽位 10*24+14 = 254)
+        // 穿戴蓝妹妹进阶卡后再脱回背包，同时穿戴 Bomb 655 (大类10, 子槽14 -> 复合槽位 10*24+14 = 254)
+        PlayerService.applyEquipChange(
+            aliceId,
+            listOf(
+                EquipChangeEntry(CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT, CharacterRules.MARID_EVO_CARD_ITEM_ID),
+            ),
+        )
         PlayerService.applyEquipChange(
             aliceId,
             listOf(
@@ -138,7 +143,7 @@ class SqlitePlayerRepositoryTest {
 
             // 穿戴与背包状态均一致
             assertEquals(bomb655.itemId, reloaded.equips[254])
-            assertNull(reloaded.equips[StarterKit.CHAR_DECO_COMPOSITE_SLOT])
+            assertNull(reloaded.equips[CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT])
             assertEquals(1, reloaded.items.single { it.itemId == CharacterRules.MARID_EVO_CARD_ITEM_ID }.count)
             assertEquals(6, reloaded.items.single { it.itemId == 10008 }.count)
 

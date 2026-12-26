@@ -11,7 +11,6 @@ import bnbemu.domain.MAX_CASH
 import bnbemu.domain.MAX_LUCCI
 import bnbemu.domain.MAX_STACK_COUNT
 import bnbemu.domain.PlayerProfile
-import bnbemu.domain.StarterKit
 import bnbemu.server.Slot
 import bnbemu.handler.AskFirstInfo
 import bnbemu.handler.OnConnEstablished
@@ -376,19 +375,34 @@ class PlayerServiceTest {
     }
 
     @Test
-    fun `new profile initializes StarterKit into unified inventory and gates Marid evolution`() {
+    fun `new profile starts with empty inventory and unlocks Marid evolution after shop purchase`() {
         val profile = PlayerService.loginOrRegister("starter_user")
-        assertTrue(profile.items.isEmpty(), "初始装扮均为穿戴状态，背包应为空")
-        assertEquals(1, profile.inventory.size)
-        assertEquals(CharacterRules.MARID_EVO_CARD_ITEM_ID, profile.equips[StarterKit.CHAR_DECO_COMPOSITE_SLOT])
+        assertTrue(profile.inventory.isEmpty(), "新存档不再自动赠送进阶卡，初始库存应为空")
+        assertTrue(profile.items.isEmpty())
+        assertTrue(profile.equips.isEmpty())
+        assertEquals(4, CharacterRules.resolveEffectiveBomber(4, profile))
 
-        // 持有并装备 2082 进阶卡时 4 → 10；脱掉 2082 后回落 4
+        // 从商城购买蓝妹妹进阶卡并装备后 4 → 10；脱回背包后回落 4
+        val evoCard = ShopCatalogData.findByProdId(CharacterRules.MARID_EVO_CARD_ITEM_ID)!!
+        assertTrue(PlayerService.purchaseCatalogItem(profile.userId, evoCard).success)
+        assertTrue(profile.items.any { it.itemId == CharacterRules.MARID_EVO_CARD_ITEM_ID })
+        assertEquals(4, CharacterRules.resolveEffectiveBomber(4, profile), "仅在背包未装备时仍为 4")
+
+        PlayerService.applyEquipChange(
+            profile.userId,
+            listOf(EquipChangeEntry(CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT, CharacterRules.MARID_EVO_CARD_ITEM_ID)),
+        )
+        assertEquals(
+            CharacterRules.MARID_EVO_CARD_ITEM_ID,
+            profile.equips[CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT],
+        )
         assertEquals(10, CharacterRules.resolveEffectiveBomber(4, profile))
+
         PlayerService.applyEquipChange(
             profile.userId,
             listOf(EquipChangeEntry(EquipSlot.BAG, CharacterRules.MARID_EVO_CARD_ITEM_ID)),
         )
-        assertNull(profile.equips[StarterKit.CHAR_DECO_COMPOSITE_SLOT])
+        assertNull(profile.equips[CharacterRules.MARID_EVO_CARD_COMPOSITE_SLOT])
         assertTrue(profile.items.any { it.itemId == CharacterRules.MARID_EVO_CARD_ITEM_ID })
         assertEquals(4, CharacterRules.resolveEffectiveBomber(4, profile))
 
@@ -396,6 +410,31 @@ class PlayerServiceTest {
         PlayerService.selectBomber(profile.userId, 5)
         assertEquals(5, profile.bomber)
         assertEquals(1, profile.inventory.size)
+    }
+
+    @Test
+    fun `all six character evolution cards unlock their mapped evolved bomber when purchased and equipped`() {
+        val profile = PlayerService.loginOrRegister("evo_collector")
+        assertEquals(6, CharacterRules.EVO_CARDS.size)
+        for (rule in CharacterRules.EVO_CARDS) {
+            val def = bnbemu.data.ItemDefCatalog.find(rule.itemId)
+            assertNotNull(def, "item_def 缺少升级卡 ${rule.itemId}")
+            assertEquals(16, def!!.category)
+            assertEquals(rule.evolvedCharId, def.skinId)
+            assertEquals(rule.baseCharId, def.targetCharId)
+
+            val shopEntry = ShopCatalogData.findByProdId(rule.itemId)
+            assertNotNull(shopEntry, "shop_catalog 缺少升级卡 ${rule.itemId}")
+            assertEquals(16, shopEntry!!.category)
+
+            assertEquals(rule.baseCharId, CharacterRules.resolveEffectiveBomber(rule.baseCharId, profile))
+            assertTrue(PlayerService.purchaseCatalogItem(profile.userId, shopEntry).success)
+            PlayerService.applyEquipChange(
+                profile.userId,
+                listOf(EquipChangeEntry(rule.compositeSlot, rule.itemId)),
+            )
+            assertEquals(rule.evolvedCharId, CharacterRules.resolveEffectiveBomber(rule.baseCharId, profile))
+        }
     }
 
     @Test

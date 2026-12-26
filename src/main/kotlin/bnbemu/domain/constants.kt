@@ -33,10 +33,10 @@ enum class CharacterType(val value: Int) {
     SuperDao(14),
     // 超级月野兔
     SuperSue(15),
-    // 超级小强
-    SuperMoss(17),
     // 洋葱妹妹
     Erini(16),
+    // 超级小强
+    SuperMoss(17),
     // 超级黑妞
     SuperDiz(18),
     // 雷
@@ -97,7 +97,7 @@ object ItemCategory {
     /** 15 = 喇叭等消耗品（`Item/ItemSpeaker`；基础角色卡 `itemId=1 Dao` 也落这类，不可穿戴） */
     const val SPEAKER = 15
 
-    /** 16 = 进阶角色卡（如 2082 蓝妹妹，大类 6，槽位 144~167） */
+    /** 16 = 进阶角色卡（如 1610 蓝妹妹，大类 6，槽位 144~167） */
     const val ADVANCE_CARD = 16
 
     /** 18 = 名牌背景 ID deco（`Icon/ItemIDdeco_C###`，大类 9；`skinId` 即 `IDDeco/IDDeco_C%03d` 序号） */

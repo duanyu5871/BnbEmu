@@ -5,7 +5,6 @@ import bnbemu.domain.AppearanceRules
 import bnbemu.domain.CharacterRules
 import bnbemu.domain.DEFAULT_LUCCI
 import bnbemu.domain.EQUIP_SLOTS_PER_GROUP
-import bnbemu.domain.StarterKit
 import bnbemu.domain.UserItemEntry
 import bnbemu.netty.ClientSocket
 import bnbemu.netty.Decode1
@@ -61,7 +60,7 @@ fun sendUserInfo(c: ClientSocket, slotIndex: Int = 0) {
     // 超过 1 会在 0x67973E ([0x009E06C0 + slotIndex * 0x438]) 发生堆越界导致 0xC0000005 崩溃闪退
     val safeSlotIndex = slotIndex.coerceIn(0, 1)
 
-    val inventory = player?.inventory ?: StarterKit.defaultInventory()
+    val inventory = player?.inventory.orEmpty()
     val equips = buildEquipEntries(inventory)
     if (equips.isNotEmpty()) {
         Logger.debug("[UserInfoReq] op 73 装备槽: ${equips.joinToString { "${it.itemId}@${it.slot}" }}")
@@ -120,7 +119,7 @@ fun sendOtherUserInfo(c: ClientSocket, targetCharName: String) {
         ?: Channel.current.findOnlineUser(targetCharName)?.profile
         ?: PlayerService.findByCharName(targetCharName)
 
-    val equips = buildEquipEntries(targetPlayer?.inventory ?: StarterKit.defaultInventory())
+    val equips = buildEquipEntries(targetPlayer?.inventory.orEmpty())
 
     val win = targetPlayer?.win ?: 10
     val draw = targetPlayer?.draw ?: 0
