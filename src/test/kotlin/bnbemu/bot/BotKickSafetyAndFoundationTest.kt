@@ -363,7 +363,9 @@ class BotKickSafetyAndFoundationTest {
         sim.board.addGroundItem(itemSeq = 10, row = 0, col = 3, itemType = maxPowerType, nowMs = 0L)
         val stationaryBomb = sim.registerBomb(bombId = 5001, ownerSlotId = 1, row = 2, col = 4, power = 1, fuseMs = 30_000L)!!
 
-        val brain = TacticalBotBrain()
+        // Explicitly isolate Stage 1 anti-unintended-kick corner-turn safety from Stage 3 intentional offensive kicking
+        // (Part 2 below exercises default TacticalBotBrain() with enableActiveBombKick = true across 300 ticks of farming).
+        val brain = TacticalBotBrain(bnbemu.server.bot.TacticalParams(enableActiveBombKick = false))
         brain.reset()
         var reachedItemAtTop = false
         repeat(45) {
@@ -404,8 +406,8 @@ class BotKickSafetyAndFoundationTest {
             )
             matchSim.applyItemToSlot(0, kickItemType)
             matchSim.applyItemToSlot(0, redDevilItemType)
-            val b0 = TacticalBotBrain().also { it.reset() }
-            val b1 = TacticalBotBrain().also { it.reset() }
+            val b0 = TacticalBotBrain(bnbemu.server.bot.TacticalParams(enableActiveBombKick = false)).also { it.reset() }
+            val b1 = TacticalBotBrain(bnbemu.server.bot.TacticalParams(enableActiveBombKick = false)).also { it.reset() }
             var kicksBySlot0 = 0
             val sink = object : bnbemu.server.sim.BattleEventSink {
                 override fun onBombKicked(

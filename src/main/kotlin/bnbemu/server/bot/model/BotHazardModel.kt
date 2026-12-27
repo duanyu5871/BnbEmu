@@ -121,6 +121,7 @@ internal class BotHazardModel {
     /** 水泡可参与波次连锁引爆的最早时刻（ms；坦克炮口驻留期、飞行期及落地未激活窗口内免疫提前连锁）。 */
     val bombChainableFromMs = IntArray(MAX_BOMBS)
     private val bombOriginCell = IntArray(MAX_BOMBS)
+    private val bombOriginDwellStartMs = IntArray(MAX_BOMBS)
     private val bombOriginDwellEndMs = IntArray(MAX_BOMBS)
     private val bombLandBlockStartMs = IntArray(MAX_BOMBS)
     private val bombIsPendingLaunch = BooleanArray(MAX_BOMBS)
@@ -189,6 +190,7 @@ internal class BotHazardModel {
         extraPower2: Int = 1,
         extraFuseMs2: Int = 0,
         extraOwner2: Int = -1,
+        extraPlaceAtMs2: Int = 0,
         pushFromCell: Int = -1,
         pushToCell: Int = -1,
         detonateBombId: Int = -1,
@@ -461,15 +463,16 @@ internal class BotHazardModel {
                             if (isCounterfactualTarget) counterfactualKickApplied = true
                             finalCell = slideScratch.simRow * cCount + slideScratch.simCol
                             origBlockCell = originCell
-                            origBlockEnd = dwellRem
-                            landBlockStart = dwellRem
+                            origBlockEnd = if (isCounterfactualTarget) dwellRem else (dwellRem - 33).coerceAtLeast(0)
+                            landBlockStart = origBlockEnd
                             val travel = slideScratch.travelMs.toInt()
                             val landFuse = when {
                                 slideScratch.hitPin -> 0
                                 isRemote -> REMOTE_ASSUMED_MS.toInt()
                                 else -> obs.bombLandingFuseMsAt(i).toInt()
                             }
-                            effectiveRem = (dwellRem + travel + landFuse).coerceIn(0, MAX_HORIZON_MS)
+                            val latchStepOffset = if (isCounterfactualTarget) 33 else 0
+                            effectiveRem = (dwellRem + latchStepOffset + travel + landFuse).coerceIn(0, MAX_HORIZON_MS)
                             chainableFrom = dwellRem
                         }
                     }
@@ -556,8 +559,9 @@ internal class BotHazardModel {
                 explodeMs = exp1,
                 chainableFromMs = if (immediateDetonate1) 0 else chainFrom1,
                 origBlockCell = if (hasRemoteDwell1) extraDwellCell1 else -1,
+                origBlockStartMs = if (hasRemoteDwell1) placeAt1 else 0,
                 origBlockEndMs = dwellEnd1,
-                landBlockStartMs = dwellEnd1,
+                landBlockStartMs = if (hasRemoteDwell1) dwellEnd1 else placeAt1,
                 isPendingLaunch = hasRemoteDwell1,
                 isMoving = false,
             )
@@ -565,11 +569,13 @@ internal class BotHazardModel {
         }
         if (extraCell2 >= 0) {
             if (n >= MAX_BOMBS || extraCell2 >= cellCount) return false
-            if (bombsAtCellMask[extraCell2] != 0L || preSlideBombUntilMs[extraCell2] > 0 || terrain[extraCell2] != TERRAIN_EMPTY) {
+            val placeAt2 = extraPlaceAtMs2.coerceIn(0, MAX_HORIZON_MS)
+            if (bombsAtCellMask[extraCell2] != 0L || preSlideBombUntilMs[extraCell2] > placeAt2 || terrain[extraCell2] != TERRAIN_EMPTY) {
                 return false
             }
-            val exp2 = if (cellFlameRemMs[extraCell2] > 0 || isPinTile[extraCell2]) {
-                0
+            val immediateDetonate2 = isPinTile[extraCell2] || (placeAt2 == 0 && cellFlameRemMs[extraCell2] > 0)
+            val exp2 = if (immediateDetonate2) {
+                placeAt2
             } else {
                 extraFuseMs2.coerceIn(0, MAX_HORIZON_MS)
             }
@@ -580,10 +586,10 @@ internal class BotHazardModel {
                 power = extraPower2.coerceIn(1, 15),
                 owner = extraOwner2,
                 explodeMs = exp2,
-                chainableFromMs = 0,
+                chainableFromMs = if (immediateDetonate2) 0 else placeAt2,
                 origBlockCell = -1,
                 origBlockEndMs = 0,
-                landBlockStartMs = 0,
+                landBlockStartMs = placeAt2,
                 isPendingLaunch = false,
                 isMoving = false,
             )
@@ -700,7 +706,7 @@ internal class BotHazardModel {
             }
             val origC = bombOriginCell[i]
             if (origC >= 0) {
-                addBombBlockWindow(origC, 0, min(bombOriginDwellEndMs[i], expMs))
+                addBombBlockWindow(origC, bombOriginDwellStartMs[i], min(bombOriginDwellEndMs[i], expMs))
             }
             addBombBlockWindow(c, bombLandBlockStartMs[i], expMs)
         }
@@ -720,6 +726,7 @@ internal class BotHazardModel {
         explodeMs: Int,
         chainableFromMs: Int,
         origBlockCell: Int,
+        origBlockStartMs: Int = 0,
         origBlockEndMs: Int,
         landBlockStartMs: Int,
         isPendingLaunch: Boolean,
@@ -732,6 +739,7 @@ internal class BotHazardModel {
         bombExplodeMs[bIdx] = explodeMs
         bombChainableFromMs[bIdx] = chainableFromMs
         bombOriginCell[bIdx] = origBlockCell
+        bombOriginDwellStartMs[bIdx] = origBlockStartMs
         bombOriginDwellEndMs[bIdx] = origBlockEndMs
         bombLandBlockStartMs[bIdx] = landBlockStartMs
         bombIsPendingLaunch[bIdx] = isPendingLaunch
@@ -1334,6 +1342,52 @@ internal class BotHazardModel {
             }
         }
         return unintended
+    }
+
+    /**
+     * 检查一次已执行完的 [stepKinematics] 步进是否恰好命中了显式放行的主动踢泡目标 `(allowedKickBombId, allowedKickDirIdx)`。
+     * 用于安全护盾在近端滚动择优时放行因触碰目标水泡前缘而 `cursor.moved == false` 的合法踢泡帧。
+     */
+    fun didStepTriggerAllowedKick(
+        preX: Int,
+        preY: Int,
+        postX: Int,
+        postY: Int,
+        attemptedStepPx: Int,
+        dir: BotMoveDirection,
+        timeMs: Int,
+        selfSlotId: Int,
+        allowedKickBombId: Int,
+        allowedKickDirIdx: Int,
+    ): Boolean {
+        if (allowedKickBombId < 0 || dir == BotMoveDirection.NONE || dir.dirIndex != allowedKickDirIdx || attemptedStepPx <= 0) {
+            return false
+        }
+        val axisMoved = if (dir.dx != 0) abs(postX - preX) else abs(postY - preY)
+        if (axisMoved >= attemptedStepPx) return false
+
+        var triggeredAllowed = false
+        SimKinematics.forEachSweepKickCandidate(
+            preX = preX,
+            preY = preY,
+            postX = postX,
+            postY = postY,
+            dir = dir,
+            attemptedStepPx = attemptedStepPx,
+            width = cols,
+            height = rows,
+        ) { bombRow, bombCol ->
+            val matchedBombIdx = findKickableBombAt(bombRow, bombCol, dir, timeMs, selfSlotId)
+            if (matchedBombIdx >= 0) {
+                if (bombId[matchedBombIdx] == allowedKickBombId) {
+                    triggeredAllowed = true
+                }
+                true
+            } else {
+                false
+            }
+        }
+        return triggeredAllowed
     }
 
     /**

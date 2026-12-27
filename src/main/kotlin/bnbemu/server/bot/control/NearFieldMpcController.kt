@@ -50,7 +50,8 @@ internal class NearFieldMpcController {
     ): Boolean {
         if (plan.mode == MacroPlan.Mode.PUSH_BOX ||
             plan.mode == MacroPlan.Mode.KICK_BOMB ||
-            plan.mode == MacroPlan.Mode.TANK_FIRE
+            plan.mode == MacroPlan.Mode.TANK_FIRE ||
+            (plan.mode == MacroPlan.Mode.TOUCH_RECT && plan.touchTargetX < 0)
         ) return false
         if (plan.mode == MacroPlan.Mode.SELF_BLAST && plan.allowHitOnStandCell) return false
 

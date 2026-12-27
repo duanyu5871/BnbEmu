@@ -55,8 +55,8 @@ data class TacticalParams(
     val dirInertiaBonus: Int = 16,
     /** 是否启用龟速载具（慢乌龟/破飞艇等）主动自炸下马策略。 */
     val enableSlowVehicleSelfBlast: Boolean = true,
-    /** 是否启用主动战术踢泡（阶段一、二默认关闭，阶段三开启）。 */
-    val enableActiveBombKick: Boolean = false,
+    /** 是否启用主动战术踢泡与踢钉半身连锁连招（阶段三默认开启）。 */
+    val enableActiveBombKick: Boolean = true,
 )
 
 /**
@@ -703,8 +703,14 @@ class TacticalBotBrain(
             }
         }
 
-        // 2.5) 单行道跟车防重叠礼让：仅在完全安全巡航态下，若无侧向分岔导致僚机仍与前锋同向重叠，短暂松油门拉开 >1 格纵深队形
-        if (!macroPlan.isUrgentOrDanger && !selfUrgentDanger && !selfOnHazard &&
+        // 2.5) 单行道跟车防重叠礼让：在安全巡航或长引信宽裕撤离期（>=1750ms）下，若无侧向分岔导致高速僚机追尾贴死前锋，短暂松油门拉开 >20px 纵深队形
+        val safeToYieldSpacing = !selfUrgentDanger &&
+            curFirstHitboxUnsafeMs >= 1_750 &&
+            (!macroPlan.isUrgentOrDanger || curFirstHitboxUnsafeMs >= 1_900) &&
+            macroPlan.mode != MacroPlan.Mode.KICK_BOMB &&
+            macroPlan.mode != MacroPlan.Mode.TANK_FIRE &&
+            macroPlan.mode != MacroPlan.Mode.SELF_BLAST
+        if (safeToYieldSpacing &&
             !shouldPlaceBomb && !shouldUseActiveItem &&
             invulnEndMs <= 0 && untrappedAllyCount > 0 && chosenDir in 0..3
         ) {
@@ -940,6 +946,22 @@ class TacticalBotBrain(
                 untrappedAllyCount = untrappedAllyCount,
                 cellStaticScore = cellStaticScore,
             )
+            kickPlanner.applyKickTacticalFields(
+                obs = obs,
+                enableActiveBombKick = params.enableActiveBombKick,
+                hazard = hazard,
+                cols = cols,
+                separatedByBarrier = separatedByBarrier,
+                enemyCells = enemyCells,
+                enemyTrapped = enemyTrapped,
+                enemyCount = enemyCount,
+                allyCells = allyCells,
+                allySlotIds = allySlotIds,
+                allyTrapped = allyTrapped,
+                allyCount = allyCount,
+                untrappedAllyCount = untrappedAllyCount,
+                cellStaticScore = cellStaticScore,
+            )
         }
 
         val selfForbidKick = obs.selfCanKick && !obs.selfIsRiding
@@ -1010,6 +1032,7 @@ class TacticalBotBrain(
 
         val baseGoalCell = if (baseFound) navigator.outGoalCell else -1
         val baseGoalArriveMs = if (baseFound) navigator.outBestArriveMs else Int.MAX_VALUE
+        val baseEscapeDirs = if (baseFound) navigator.outBestEscapeDirs else 0
         var chosenDir = if (baseFound) navigator.outBestDir else navigator.outFallbackDir
         if (baseFound) {
             val holdSafeInPlace = navigator.outBestDir < 0 &&
@@ -1046,8 +1069,29 @@ class TacticalBotBrain(
             )
         }
 
+        // 2.5) 维护踢向近距钉子后的亚格半身免伤躲避框（TOUCH_RECT）：在 90ms 待踢与撞钉连锁水柱窗口内保持半身位姿，避免误判绝境
+        var urgentAction = false
+        if (params.enableActiveBombKick && !obs.selfIsTank &&
+            kickPlanner.pollActivePostKickDodge(
+                obs = obs,
+                hazard = hazard,
+                macroPlan = macroPlan,
+                selfCell = selfCell,
+                selfPosX = selfPosX,
+                selfPosY = selfPosY,
+                selfRemSubPx = selfRemSubPx,
+                speedLevel = speedLevel,
+                canPassBox = canPassBox,
+                invulnEndMs = invulnEndMs,
+            )
+        ) {
+            baseFound = true
+            urgentAction = true
+            chosenDir = macroPlan.preferredFirstDir
+        }
+
         // 3) 绝境主动道具 / 推箱逃生兜底
-        if (!baseFound && selfOnHazard) {
+        if (!urgentAction && !baseFound && selfOnHazard) {
             val springEscapeDir = activePlanner.planEmergencySpringDir(
                 obs = obs,
                 hazard = hazard,
@@ -1109,7 +1153,7 @@ class TacticalBotBrain(
             }
         }
 
-        if (!macroPlan.pendingUseActiveItem && activePlanner.shouldActivateShield(
+        if (!urgentAction && !macroPlan.pendingUseActiveItem && activePlanner.shouldActivateShield(
                 obs = obs,
                 hazard = hazard,
                 selfDangerNow = selfOnHazard,
@@ -1125,8 +1169,7 @@ class TacticalBotBrain(
         }
 
         // 4) 紧急受困交互：优先安全救队友，其次冲刺补刀受困敌人（支持同格 & 隔格边缘 32px 探身碰触；队友已贴脸处理时避免全队远距扎堆）
-        var urgentAction = false
-        if (baseFound && !obs.selfIsPoseOnFlame) {
+        if (!urgentAction && baseFound && !obs.selfIsPoseOnFlame) {
             val anyAllyResponderTarget = filterUrgentTargetsForTeam(
                 selfSlotId = obs.selfSlotId,
                 selfRow = selfRow,
@@ -1241,8 +1284,68 @@ class TacticalBotBrain(
             }
         }
 
-        // 5) 放泡反事实前瞻（坦克走双模态远程炮击/射钉早爆/贴障落泡 + 移位开炮统一规划；非坦克走脚下放泡 + 5.5 移位放泡）
+        if (urgentAction && !macroPlan.pendingPlaceBomb && macroPlan.mode != MacroPlan.Mode.KICK_BOMB) {
+            kickPlanner.abortPendingSetup()
+        }
+
+        // 4.8) 高优主动踢泡与双泡踢钉半身连锁连招（涵盖进行中的 Stage B 后撤放次泡/踢前泡，及高杀伤踢钉/封死机会）
         val walkCostBefore = walkCost[selfCell]
+        var activeKickCommitted = false
+        if (params.enableActiveBombKick && !obs.selfIsTank && !urgentAction && !selfUrgentDanger &&
+            !(invulnEndMs <= 0 && obs.selfIsPoseOnFlame)
+        ) {
+            if (kickPlanner.planActiveTacticalKick(
+                    obs = obs,
+                    enableActiveBombKick = true,
+                    hazard = hazard,
+                    simHazard = simHazard,
+                    navigator = navigator,
+                    macroPlan = macroPlan,
+                    selfCell = selfCell,
+                    selfPosX = selfPosX,
+                    selfPosY = selfPosY,
+                    selfRemSubPx = selfRemSubPx,
+                    speedLevel = speedLevel,
+                    stepMs = stepMs,
+                    canPassBox = canPassBox,
+                    invulnEndMs = invulnEndMs,
+                    farmNeed = farmNeed,
+                    blockMask = blockMask,
+                    separatedByBarrier = separatedByBarrier,
+                    walkCostBefore = walkCostBefore,
+                    distToEnemy = distToEnemy,
+                    rawItemValue = rawItemValue,
+                    directItemValue = directItemValue,
+                    baseGoalCell = baseGoalCell,
+                    baseGoalArriveMs = baseGoalArriveMs,
+                    baseEscapeDirs = baseEscapeDirs,
+                    enemyCells = enemyCells,
+                    enemyTrapped = enemyTrapped,
+                    enemySpeedLevel = enemySpeedLevel,
+                    enemyCount = enemyCount,
+                    allyCells = allyCells,
+                    allySlotIds = allySlotIds,
+                    allyPosX = allyPosX,
+                    allyPosY = allyPosY,
+                    allyTrapped = allyTrapped,
+                    allyCount = allyCount,
+                    untrappedAllyCount = untrappedAllyCount,
+                    allyCrowdPenalty = allyCrowdPenalty,
+                    bombKillTrapScore = params.bombKillTrapScore,
+                    bombCornerScore = params.bombCornerScore,
+                    bombCompressPerCell = params.bombCompressPerCell,
+                    bombDirectHitScore = params.bombDirectHitScore,
+                    bombChainSurpriseScore = params.bombChainSurpriseScore,
+                    bombBoxBaseScore = params.bombBoxBaseScore,
+                    minRequiredScore = TacticalBombKickPlanner.HIGH_PRIORITY_KICK_SCORE,
+                )
+            ) {
+                activeKickCommitted = true
+                chosenDir = macroPlan.preferredFirstDir
+            }
+        }
+
+        // 5) 放泡反事实前瞻（坦克走双模态远程炮击/射钉早爆/贴障落泡 + 移位开炮统一规划；非坦克走脚下放泡 + 5.5 移位放泡）
         var placedCombatValue = 0
         if (obs.selfIsTank) {
             val muzzleDwellRemMs = computeOwnMuzzleDwellRemMs(obs, selfRow, selfCol)
@@ -1307,7 +1410,7 @@ class TacticalBotBrain(
                     chosenDir = -1
                 }
             }
-        } else if (!urgentAction && !selfOnHazard && canPlaceBomb && hazard.bombAtCell[selfCell] < 0) {
+        } else if (!urgentAction && !activeKickCommitted && !selfOnHazard && canPlaceBomb && hazard.bombAtCell[selfCell] < 0) {
             val fuseMs = (obs.bombFuseMs.toInt() - 150).coerceAtLeast(350)
             val fullHorizonMs = (fuseMs + obs.flameWindowMs.toInt() + 100).coerceAtMost(BotHazardModel.MAX_HORIZON_MS)
             val tacticalHorizonMs = min(fullHorizonMs, 1_800)
@@ -1593,7 +1696,7 @@ class TacticalBotBrain(
         }
 
         // 5.2) 敌方坦克连射主动半身卡位截停反制（含截停生效瞬间沿正交退路一步侧撤，不抢占紧急救人/补刀或高价值直接杀伤泡）
-        if (!obs.selfIsTank && !urgentAction && !selfUrgentDanger &&
+        if (!obs.selfIsTank && !urgentAction && !activeKickCommitted && !selfUrgentDanger &&
             tankPlanner.pollActiveBodyBlockExit(
                 obs = obs,
                 hazard = hazard,
@@ -1608,7 +1711,7 @@ class TacticalBotBrain(
             macroPlan.pendingPlaceBomb = false
             urgentAction = true
             chosenDir = macroPlan.preferredFirstDir
-        } else if (!obs.selfIsTank && !urgentAction &&
+        } else if (!obs.selfIsTank && !urgentAction && !activeKickCommitted &&
             (!selfOnHazard || tankPlanner.hasActiveBodyBlock()) &&
             placedCombatValue < params.bombCornerScore
         ) {
@@ -1646,18 +1749,58 @@ class TacticalBotBrain(
             }
         }
 
-        // 5.4) 阶段三主动战术踢泡预留入口（默认关闭，仅在 params.enableActiveBombKick 开启时生效）
-        if (params.enableActiveBombKick && !obs.selfIsTank && !urgentAction && !selfOnHazard && !macroPlan.pendingPlaceBomb) {
-            if (kickPlanner.planActiveTacticalKick(obs, true, hazard, simHazard, navigator, selfCell)) {
-                macroPlan.setKickBomb(
-                    firstDir = kickPlanner.outFirstDir,
-                    firstWp = kickPlanner.outFirstWaypointCell,
-                    standCell = kickPlanner.outStandCell,
-                    targetBombId = kickPlanner.outTargetBombId,
-                    kickDirIdx = kickPlanner.outKickDirIdx,
-                    urgent = false,
+        // 5.4) 常规主动战术踢泡（隔铁丝网破障/压制、中近距空间压缩、连锁突袭与受压反踢排险；允许站在长引信水柱邻格发起踢击）
+        if (params.enableActiveBombKick && !obs.selfIsTank && !urgentAction && !activeKickCommitted &&
+            !selfUrgentDanger && !(invulnEndMs <= 0 && obs.selfIsPoseOnFlame) && !macroPlan.pendingPlaceBomb
+        ) {
+            if (kickPlanner.planActiveTacticalKick(
+                    obs = obs,
+                    enableActiveBombKick = true,
+                    hazard = hazard,
+                    simHazard = simHazard,
+                    navigator = navigator,
+                    macroPlan = macroPlan,
+                    selfCell = selfCell,
+                    selfPosX = selfPosX,
+                    selfPosY = selfPosY,
+                    selfRemSubPx = selfRemSubPx,
+                    speedLevel = speedLevel,
+                    stepMs = stepMs,
+                    canPassBox = canPassBox,
+                    invulnEndMs = invulnEndMs,
+                    farmNeed = farmNeed,
+                    blockMask = blockMask,
+                    separatedByBarrier = separatedByBarrier,
+                    walkCostBefore = walkCostBefore,
+                    distToEnemy = distToEnemy,
+                    rawItemValue = rawItemValue,
+                    directItemValue = directItemValue,
+                    baseGoalCell = baseGoalCell,
+                    baseGoalArriveMs = baseGoalArriveMs,
+                    baseEscapeDirs = baseEscapeDirs,
+                    enemyCells = enemyCells,
+                    enemyTrapped = enemyTrapped,
+                    enemySpeedLevel = enemySpeedLevel,
+                    enemyCount = enemyCount,
+                    allyCells = allyCells,
+                    allySlotIds = allySlotIds,
+                    allyPosX = allyPosX,
+                    allyPosY = allyPosY,
+                    allyTrapped = allyTrapped,
+                    allyCount = allyCount,
+                    untrappedAllyCount = untrappedAllyCount,
+                    allyCrowdPenalty = allyCrowdPenalty,
+                    bombKillTrapScore = params.bombKillTrapScore,
+                    bombCornerScore = params.bombCornerScore,
+                    bombCompressPerCell = params.bombCompressPerCell,
+                    bombDirectHitScore = params.bombDirectHitScore,
+                    bombChainSurpriseScore = params.bombChainSurpriseScore,
+                    bombBoxBaseScore = params.bombBoxBaseScore,
+                    minRequiredScore = TacticalBombKickPlanner.MIN_ACTIVE_KICK_SCORE,
                 )
-                chosenDir = kickPlanner.outFirstDir
+            ) {
+                activeKickCommitted = true
+                chosenDir = macroPlan.preferredFirstDir
             }
         }
 
@@ -1666,7 +1809,7 @@ class TacticalBotBrain(
             obs.selfActiveBombs == 0 &&
             itemField[selfCell] == 0
         val allowBoxBreakout = distToEnemy[selfCell] == INF_DIST || farmNeed >= 0.15f
-        if (!obs.selfIsTank && !urgentAction && !selfOnHazard && canPlaceBomb && !macroPlan.pendingPlaceBomb && allowBoxBreakout &&
+        if (!obs.selfIsTank && !urgentAction && !activeKickCommitted && !selfOnHazard && canPlaceBomb && !macroPlan.pendingPlaceBomb && allowBoxBreakout &&
             (chosenDir < 0 || sealedNeedBreakout)
         ) {
             if (planMoveToBombSite(
@@ -1693,7 +1836,7 @@ class TacticalBotBrain(
 
         // 5.6) 主动推可移动箱子规划
         val hasOpenPathToEnemy = distToEnemy[selfCell] < INF_DIST
-        if (!urgentAction && !selfOnHazard && !macroPlan.pendingPlaceBomb && macroPlan.mode != MacroPlan.Mode.TANK_FIRE &&
+        if (!urgentAction && !activeKickCommitted && !selfOnHazard && !macroPlan.pendingPlaceBomb && macroPlan.mode != MacroPlan.Mode.TANK_FIRE &&
             !canPassBox && hazard.movableBoxCount > 0
         ) {
             var hasTrappedTarget = false
@@ -2239,7 +2382,13 @@ class TacticalBotBrain(
                 heldKind == ActiveItemKind.DART && heldCount < 3 -> 450
                 else -> 250
             }
-            BattleItemCategory.KICK -> if (!obs.selfCanKick) (if (obs.selfIsTank) 350 else 1100) else 0
+            BattleItemCategory.KICK -> if (!obs.selfCanKick) {
+                when {
+                    obs.selfIsTank -> 350
+                    isHighPriorityTankMap && params.enableActiveBombKick -> 1_750
+                    else -> 1_100
+                }
+            } else 0
             BattleItemCategory.PUNCH -> if (!obs.selfCanPunch) (if (obs.selfIsTank) 300 else 950) else 0
             BattleItemCategory.SPECIAL -> if (heldKind in SUPPORTED_ACTIVE_KINDS && heldCount > 0) 0 else 400
             BattleItemCategory.LUCCI,
@@ -2306,6 +2455,7 @@ class TacticalBotBrain(
                 for (a in 0 until allyCount) {
                     if (allyTrapped[a] || allyCannotEatItem[a]) continue
                     if (cat == BattleItemCategory.VEHICLE && obs.slotIsRiding(allySlotIds[a])) continue
+                    if (cat == BattleItemCategory.KICK && obs.slotCanKick(allySlotIds[a])) continue
                     val ac = allyCells[a]
                     val dAlly = abs(r - ac / cols) + abs(c - ac % cols)
                     val allyPriority = dAlly < selfManh || (dAlly == selfManh && allySlotIds[a] < selfSlotId)
@@ -2319,7 +2469,7 @@ class TacticalBotBrain(
                         closerAllyDist <= 2 -> (value * 30) / 100
                         else -> (value * 40) / 100
                     }
-                    if (cat == BattleItemCategory.VEHICLE) {
+                    if (cat == BattleItemCategory.VEHICLE || cat == BattleItemCategory.KICK) {
                         value = min(value, 350)
                     }
                 }

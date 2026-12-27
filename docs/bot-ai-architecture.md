@@ -31,7 +31,7 @@
 │   ├── nav/BotSippNavigator   运动学桥接 + SIPP     │ └───────────────────┘
 │   ├── planner/TacticalBoxPushPlanner    推箱规划   │
 │   ├── planner/TacticalActiveItemPlanner 主动道具   │
-│   ├── planner/TacticalBombKickPlanner   踢泡兜底   │
+│   ├── planner/TacticalBombKickPlanner   战术踢泡   │
 │   └── planner/TacticalTankPlanner       坦克与反制 │
 │                  │ 产出结构化 MacroPlan            │
 │                  ▼ (RAIL/TOUCH_RECT/PUSH/KICK/TANK)│
@@ -65,7 +65,7 @@
 | `nav/BotSippNavigator` | 近场同源运动学桥接（含防误踢剪枝与泡前提前刹停） + 远场连续时间安全时间窗寻路（SIPP）统一查询引擎 |
 | `planner/TacticalActiveItemPlanner` | 自救针、护盾、飞镖狙爆与弹簧鞋（绝境跳逃 / 战略跨网）规划器 |
 | `planner/TacticalBoxPushPlanner` | 可移动箱子破局/救援/避险推箱规划器，输出结构化推箱站位与方向 |
-| `planner/TacticalBombKickPlanner` | 绝境无解保命破例踢泡兜底（阶段一）及全图按能力驱动的主动战术踢泡扩展入口（阶段三预留） |
+| `planner/TacticalBombKickPlanner` | 全图按能力驱动的踢泡规划器：绝境无解保命破例踢泡（阶段一）、双泡踢钉半身连锁瞬爆、单泡射钉/跨铁丝网放踢及现役泡战术踢击与踢后半身免伤避险（阶段三默认开启） |
 | `planner/TacticalTankPlanner` | 跨网炮线势场、双模态坦克进攻（远程炮击/连射/半身射钉早爆 + 0 格贴障落泡）、敌坦威胁场与主动半身卡位截停反制 |
 | `control/MacroPlan` | 15Hz 规划层与 30Hz 执行层之间的复用宏动作契约（`IDLE / RAIL_WAYPOINTS / TOUCH_RECT / PUSH_BOX / SELF_BLAST / KICK_BOMB / TANK_FIRE`） |
 | `control/RailMotionController` | 30Hz 格心轨道追踪器、贴泡前提前刹停/换轴防误踢、推箱/踢泡/坦克亚格半身对正与碰触框收敛 |
@@ -149,22 +149,22 @@
 
 **1) 15Hz 战术规划层（`params.replanIntervalMs = 60L`）**
 
-除周期到期外，满足任一高敏条件会立即唤醒重规划：跨逻辑格、场上水泡数变化、受困槽位掩码变化、当前处于 `TOUCH_RECT` 模式、`obs.selfIsPoseOnFlame`、`curFirstHitboxUnsafeMs <= 950`、按 45ms 抖动步长迈出 `plannedMove` 会进入 950ms 危险带，或已踩上 `RAIL_WAYPOINTS` 的终站航点。
+除周期到期外，满足任一高敏条件会立即唤醒重规划：跨逻辑格、场上水泡数变化、在途飞镖或自身 `selfPendingKickBombId` 待踢锁存变化、受困槽位掩码变化、当前处于 `TOUCH_RECT` 或 `KICK_BOMB` 模式、`obs.selfIsPoseOnFlame`、`curFirstHitboxUnsafeMs <= 950`、按 45ms 抖动步长迈出 `plannedMove` 会进入 950ms 危险带，或已踩上 `RAIL_WAYPOINTS` 的终站航点。
 
-规划结果写入复用的 `MacroPlan`，包含四种模式：`IDLE`、`RAIL_WAYPOINTS`（携带 `firstWaypointCell` / `secondWaypointCell`）、`TOUCH_RECT`（携带接近格与目标像素矩形）与 `PUSH_BOX`（携带推箱站位格与推动方向）；`pendingPlaceBomb`、`pendingUseActiveItem` 与 `pendingActiveItemDirIdx` 均为单帧消费字段，派发后立即清零以防节流帧重复触发。
+规划结果写入复用的 `MacroPlan`，覆盖七种模式：`IDLE`、`RAIL_WAYPOINTS`（携带 `firstWaypointCell` / `secondWaypointCell`）、`TOUCH_RECT`（携带接近格与目标像素矩形）、`PUSH_BOX`（携带推箱站位格与推动方向）、`SELF_BLAST`（龟速载具安全自炸下马）、`KICK_BOMB`（携带踢泡站位格、目标水泡 ID 与踢击方向）与 `TANK_FIRE`（携带坦克发射位、亚格半身框与瞄准方向）；`pendingPlaceBomb`、`pendingUseActiveItem` 与 `pendingActiveItemDirIdx` 均为单帧消费字段，派发后立即清零以防节流帧重复触发。
 
 `runTacticalPlanner` 按优先级执行：
-1. **势场构建**：敌方空地距离 BFS、穿箱加权 Dijkstra（被屏障隔断且持有弹簧鞋时二次开启铁丝网通行以引导破局）、属性边际道具价值 SPFA、安全距离场 `safeDist`、多箱发育场 `boxYield`、敌方逃生走廊与咽喉封口场，以及非危险期综合静态格分。
-2. **SIPP 基准寻路**：调用 `searchTacticalOrEscape` 产出基准移动或逃生方案（危险期自动清除防抖/防卡死 `blockMask` 限制）。
-3. **绝境主动道具 / 推箱逃生兜底**：常规路径无解时尝试保命护盾、绝境弹簧鞋跳逃或紧急推箱开路。
-4. **紧急受困交互**：优先冲刺安全营救受困队友，其次补刀受困敌人（写入 `TOUCH_RECT`，支持隔格 `32px` 探身碰触）。
-5. **脚下放泡反事实前瞻**：在 `simHazard` 上模拟落泡，先校验全部队友可安全逃生，再校验自身从**当前真实像素位姿**经 SIPP 运动学桥接 100% 可脱身；结合封死奖励、压角与二连泡前瞻、连锁瞬爆与按 `farmNeed` 缩放的多箱/多耐久箱削血收益判断是否放泡（放泡时同步写入逃生航点并置 `urgent = true`）。
-6. **扩展战术动作（非紧迫安全且未落泡时）**：
+1. **势场构建**：敌方空地距离 BFS、穿箱加权 Dijkstra（被屏障隔断且持有弹簧鞋或骑坦克时二次开启铁丝网通行）、属性边际道具价值 SPFA、安全距离场 `safeDist`、多箱发育场 `boxYield`、敌方逃生走廊与咽喉封口场、非危险期综合静态格分，以及坦克威胁/炮线势场（`tankPlanner.applyTankTacticalFields`）与踢钉连锁/跨网踢泡多跳炮位势场（`kickPlanner.applyKickTacticalFields`）。
+2. **SIPP 基准寻路与踢后半身避险维护**：调用 `searchTacticalOrEscape` 产出基准移动或逃生方案；若刚触发踢向近钉的瞬爆水泡，由 `2.5` `kickPlanner.pollActivePostKickDodge` 优先维持 `< 320 px²` 亚格半身免伤 `TOUCH_RECT`，防止格心 SIPP 误判绝境。
+3. **绝境主动道具 / 推箱 / 破例踢泡逃生兜底**：常规路径无解时依次尝试绝境弹簧鞋跳逃、紧急推箱开路、绝境破例踢泡（`planEmergencyEscapeKick`）与保命护盾。
+4. **紧急受困交互、龟速下马与高优踢泡连招**：优先冲刺安全营救受困队友或补刀受困敌人（写入 `TOUCH_RECT`，支持隔格 `32px` 探身碰触）；`4.5` 处理龟速载具自炸下马；`4.8` 执行高优主动踢泡与进行中的双泡踢钉半身连锁连招（`HIGH_PRIORITY_KICK_SCORE = 1_350`，先于普通原地放泡截获高杀伤踢钉机会）。
+5. **脚下放泡 / 坦克双模态开炮反事实前瞻**：坦克走 `tankPlanner.planTankFireOrMove` 双模态统一规划；步行角色在 `simHazard` 上模拟落泡，校验全部队友与自身真实亚格位姿 100% 可脱身后综合封死、压角、连锁与多箱发育收益决策落泡；`5.2` 评估敌坦连射主动半身卡位反制；`5.4` 评估常规主动战术踢泡（`MIN_ACTIVE_KICK_SCORE = 320`，不受邻泡 `selfOnHazard` 误锁死）。
+6. **扩展战术动作（非紧迫安全且未落泡/未踢泡时）**：
    - `5.5` 移动-再放泡（`planMoveToBombSite`）：被封锁或发育期无更好即时落泡点时主动前往高价值放泡位；
    - `5.6` 主动推箱（`pushPlanner.planPushBox`）：未骑穿箱载具且存在可推箱时用于破局、清障或创造救援/补刀通道；
    - `5.7` 主动道具进攻与战略跨网：无误伤前提下触发飞镖狙爆，或在满足隔断条件时规划战略弹簧鞋跨网。
 
-可进化调优参数保留在 `TacticalParams`（含 `replanIntervalMs`、`itemDecayPerStep`、`enemyChaseBase/StepDecay`、`interceptBonus`、`chokepointBonus`、`linePressureBonus`、`boxFarmWeightPct`、放泡各项权重、`obstaclePenalty` 与 `dirInertiaBonus`）。
+可进化调优参数保留在 `TacticalParams`（含 `replanIntervalMs`、`itemDecayPerStep`、`enemyChaseBase/StepDecay`、`interceptBonus`、`chokepointBonus`、`linePressureBonus`、`boxFarmWeightPct`、放泡各项权重、`obstaclePenalty`、`dirInertiaBonus`、`enableSlowVehicleSelfBlast` 与默认开启的 `enableActiveBombKick = true`）。
 
 ### 3.5 主动道具与推箱规划器
 
@@ -209,7 +209,7 @@
    - **`RailMotionController`**：同时以 `33ms` 与 `45ms` 步长预检过冲压线风险——贴近可踢水泡前若存在正交 `secondWaypointCell` 立即提前换轴（衔接 `CA.exe` 原版拐角滑齐完成零误踢过弯），否则在泡前平滑输出 `NONE` 刹停；
    - **`NearFieldMpcController`**：`KICK_BOMB / TANK_FIRE` 模式豁免接管，常规宏步展开遇到误踢前 1 帧精确截断；
    - **`KinematicSafetyShield`**：`isDirectionSafeOnRollout` 拒绝直通放行一切单帧误踢动作，转入五动作滚动择优并扣除 `UNINTENDED_KICK_PENALTY = 1_800_000L`（确保任何安全移动与原地 `NONE` 均绝对优于误踢，而真绝境下误踢仍优于直接踩火）。
-3. **绝境无解破例踢泡求生（`TacticalBombKickPlanner`）**：当 `!baseFound && selfOnHazard` 且弹簧鞋与推箱逃生均无解时，扫描 `0..3` 步可达站位紧邻的可踢水泡（覆盖 `1×2 / 1×3` 死胡同外泡封门），在 `simHazard` 上推演踢出轨迹校验不坑队友且可打通永久安全路后，显式下发 `MacroPlan.Mode.KICK_BOMB` 破例踢泡脱困。同时预留 `TacticalParams.enableActiveBombKick`（默认 `false`）供阶段三扩展主动战术踢泡。
+3. **绝境无解破例踢泡求生（`TacticalBombKickPlanner`）**：当 `!baseFound && selfOnHazard` 且弹簧鞋与推箱逃生均无解时，扫描 `0..3` 步可达站位紧邻的可踢水泡（覆盖 `1×2 / 1×3` 死胡同外泡封门），在 `simHazard` 上推演踢出轨迹校验不坑队友且可打通永久安全路后，显式下发 `MacroPlan.Mode.KICK_BOMB` 破例踢泡脱困。
 
 ### 3.9 坦克双模态战术、半身射钉与敌坦连射卡位反制（阶段二）
 
@@ -228,11 +228,28 @@
    - 被动场：对敌坦可触发的固定钉子瞬爆十字施加 `-1,400` 警戒惩罚，并对连射走廊死胡同末端降分；
    - 主动卡位（`planEnemyTankBodyBlock`）：当敌坦沿跨网/长通道连射铺排时，步行 Bot 在通过「全程零钉子瞬爆、到站余量 `>= 1,400ms`、正交侧退路完备、`stoppedCell` 注入 `1,800ms` 保守假想泡后 100% 可侧撤」四大硬护栏后，利用 `TOUCH_RECT` 半身探入最前排（优先紧贴铁丝网后第 1 格将敌泡直接挡回敌方半场），一旦截停生效、受火余量 `<= 1,250ms` 或驻留满 `900ms` 立即侧撤。
 
+### 3.10 全图主动战术踢泡与双泡踢钉半身连锁（阶段三）
+
+按 `obs.selfCanKick && !obs.selfIsRiding && !obs.selfIsTank` 全图能力驱动（零地图白名单，`TacticalParams.enableActiveBombKick = true` 默认开启），在保持纯炸箱发育期零无意义误踢的前提下，完整支持主动踢泡进攻与坦克营经典的**踢钉子双泡半身连锁瞬爆**（[TacticalBombKickPlanner.kt](../src/main/kotlin/bnbemu/server/bot/planner/TacticalBombKickPlanner.kt)）：
+
+1. **多跳踢泡炮位势场与 2v2 分道让权（`applyKickTacticalFields`）**：
+   - 自动扫描全图固定钉子格（`isPinTile`）四向射线上的单泡直狙位与双泡正交连锁前置位 `C_front`（要求后退格 `C_rear` 通畅且 `C_front` 存在安全正交半身邻格 `C_side`），以及屏障隔断图上的跨铁丝网踢泡压制位；
+   - 以 `KICK_FIELD_STEP_DECAY = 110` 沿可达空地向外做多跳 BFS 衰减扩散，引导远端出生点自然寻路就位；2v2 下若队友更靠近或同距槽号更小，自动将该炮位梯度与 `KICK` 地面鞋道具认领分让权，杜绝双人挤入同一窄巷。
+2. **双泡踢钉半身连锁三阶段微操状态机（`Stage A → Stage B → Stage C`）**：
+   - **亚格几何原理**：角色逻辑格在退过 `C_front` 格心 `20..21px` 时即切入 `C_rear = C_front - kickDir`，而 `B_front` 的第二段 `15px` 内缩 `10×10` 中心碰撞盒在 **`25px`** 处完全释放；此时角色外框仍与 `C_front` 重叠，且 `B_front` 撞钉瞬间连锁引爆 `C_rear` 上的 `B_rear` 时，`C_front` 的正交侧邻格 `C_side`（即使 `d = 1` 贴脸钉）全程零火焰。
+   - **Stage A（前格落首泡 + 端到端运动学预演）**：通过 `BotHazardModel` 双反事实水泡（`extraDwellCell1 = C_front` 建模 `[placeAt1, kickReleaseMs)` 驻留阻挡，`extraPlaceAtMs2 = kickTouchMs` 建模后格次泡同波次连锁 `bombExplodeMs[rear] == bombExplodeMs[front]`）校验次泡具备真实边际杀伤/破障收益，并用同源 `SimKinematics` 逐帧跑通「后撤出 `15px` 内缩盒 → 触碰踢泡帧 → `90ms` 待踢期侧滑 → 前泡离膛后前移半身入框」全程零受火（`findVerifiedComboStageARollout`）后，在 `C_front` 落下 `B_front`（从 `C_rear` 进入时仅需半身跨入 `C_front` 近后缘条带即可落泡）。
+   - **Stage B（半身退入后格同帧落次泡并踢前泡，`tryContinueInProgressCombo`）**：经 `TOUCH_RECT` 退至 `C_rear` 内 `>= 25px` 待踢带（若侧邻通畅则按动态带宽 `leanSpan + 1 > maxStepPx` 预先向 `C_side` 侧偏 `12..19px` 抢出免伤先手，且不因 `selfCell == frontCell` 期间 `selfCanPlaceBombNow == false` 中断）；到位当帧利用 `BattleSimulation`「先落泡、后移动扫掠」顺序同步输出 `(placeBomb = true, move = kickDir)`，在 `C_rear` 落下 `B_rear` 并同拍触发 `B_front` 的 `90ms` `pendingKick`，同时武装踢后躲避框。
+   - **Stage C（锁存触发踢后 `< 320 px²` 半身免伤追踪，`pollActivePostKickDodge`）**：待 `obs.selfPendingKickBombId` 实际锁存或 `B_front` 离格后，切换为 `approachCell = selfCell`、`touchTargetX = -1` 的亚格 `TOUCH_RECT`（豁免 `NearFieldMpcController` 覆写），按单步最大距离缩减轴选择（`safeStepGainTowardBounds`）向前微进并半身探入 `C_side` 免伤框（同时支持标准前格半身带与适配低速贴脸向上踢钉的 `>= 24px` 深侧偏浅前移免伤带，满足 $W_{\text{safe}} \times H_{\text{safe}} \ge 180 > 160\text{ px}^2 \Rightarrow \text{受火面积} \le 300 < 320\text{ px}^2$），直至连锁火焰消散。
+3. **现役水泡主动战术踢击、护盾协同与发育零误踢护栏**：
+   - 覆盖现役水泡踢钉瞬狙（含踢后半身避险）、跨铁丝网破障/轰炸、封死/压角/空间压缩、加速引爆连锁突袭与受压出路局促（`baseEscapeDirs <= 1`）时的主动排险反踢；
+   - 严格门控 `combatValue <= 0 && !crossWireBreakout` 直接否决，且禁止在 2v2 单行道瓶颈走廊乱踢队友近距控线水泡，确保纯炸箱吃道具发育期维持 **`0` 误踢/废踢**；
+   - `BotHazardModel.didStepTriggerAllowedKick` 与 `KinematicSafetyShield` 联动放行顶泡触碰帧（`!cursor.moved`），`RailMotionController.trackKickBomb` 仅在会擦踢非目标泡时才归轨以保留半身预偏置，且 `BotHazardModel` 对已锁存 `pendingKick` 采用 `origBlockEnd = max(0, dwellRem - 33)` 精确对齐 `BattleSimulation.step`「先增时钟清待踢泡、再执行移动」的帧序。
+
 ---
 
 ## 4. 新版测试覆盖与实测 A/B 基准
 
-核心测试位于 `TacticalBotRefactorAbTest.kt`、`BotKickSafetyAndFoundationTest.kt`（阶段一同源轨迹/踢泡扫掠等价性、未激活发射泡时序、全图零误踢与 `1×2` 死胡同破例踢泡求生）与 `BotTankTacticsTest.kt`（阶段二隔网持弹簧抢坦与禁自炸、转向开炮与护盾朝向锁、双模态跨网连射/半身射钉/防自杀/贴障炸箱、敌坦连射主动半身卡位反制与坦克图组 A/B 对照），配合 `BotAiComparisonTest`、`BattleSimulationTest`、`NormalPvpBotTest`、`BotActiveItemTest`、`BotPushMovableBoxTest`、`BotWorldInteractionTest`、`TeammateDeconflictionTest`、`BotRideActionTest` 与 `HeadlessAndGymTest` 组成完整回归矩阵。
+核心测试位于 `TacticalBotRefactorAbTest.kt`、`BotKickSafetyAndFoundationTest.kt`（阶段一同源轨迹/踢泡扫掠等价性、未激活发射泡时序、全图零误踢与 `1×2` 死胡同破例踢泡求生）、`BotTankTacticsTest.kt`（阶段二隔网持弹簧抢坦与禁自炸、转向开炮与护盾朝向锁、双模态跨网连射/半身射钉/防自杀/贴障炸箱、敌坦连射主动半身卡位反制与坦克图组 A/B 对照）与 `BotActiveBombKickTest.kt`（阶段三全四向及封墙拐角双泡踢钉半身连锁、远端势场导航连招、单格宽无侧邻自杀否决、现役泡踢钉/跨网放踢/受困队友保护否决、默认开启下纯发育零废踢及坦克营步行踢泡 A/B 对照），配合 `BotAiComparisonTest`、`BattleSimulationTest`、`NormalPvpBotTest`、`BotActiveItemTest`、`BotPushMovableBoxTest`、`BotWorldInteractionTest`、`TeammateDeconflictionTest`、`BotRideActionTest` 与 `HeadlessAndGymTest` 组成完整回归矩阵。
 
 
 ### 4.1 关键机制回归测试（`TacticalBotRefactorAbTest`）
@@ -254,8 +271,9 @@
 |---|---:|---|---:|---:|---:|
 | 内置单测 1v1（4 种子） | 40 | `16 : 7 : 17` | `16 : 6` | `7 : 17` | 49,516 ticks/s |
 | 内置单测 2v2（4 种子） | 40 | `18 : 0 : 22` | `49 : 8` | `18 : 60` | 20,177 ticks/s |
-| 坦克图组 1v1（`Camp01/02/04/08`，3 种子换边） | 24 | `11 : 2 : 11` | — | — | 无头并发批跑 |
-| 坦克图组 2v2（`Camp01/02/04/08`，2 种子换边） | 16 | `9 : 0 : 7` | — | — | 无头并发批跑 |
+| 坦克图组 1v1（`Camp01/02/04/08`，3 种子换边） | 24 | `17 : 2 : 5` | — | — | 无头并发批跑 |
+| 坦克图组 2v2（`Camp01/02/04/08`，2 种子换边） | 16 | `7 : 0 : 9` | — | — | 无头并发批跑 |
+| 主动踢泡步行 1v1（`Camp01/02/04/08` 开局持踢鞋，开启 vs 关闭主动踢泡） | 24 | `13 : 2 : 9` | — | — | 无头并发批跑 |
 
 > 单测 1v1 的 8 场负局中有 4 场集中在 `Bula00`（`0:4:4`），为开局进入 `(4,1)` 死胡同放泡后被对手从 `(4,3)` 封口的确定性战术分支，属后续宏观开局评估优化项。
 
@@ -268,6 +286,7 @@
 5. **MPC 拦截回退的生效窗口**：将“MPC 方向被护盾拦截为 `NONE` 后回退 `railDirBeforeMpc`”严格限定在 `curFirstHitboxUnsafeMs <= 900`；放宽到 `2,500ms+` 远端待机期会破坏安全等待稳定性并诱发高频反向抽搐。
 6. **勿在 `isDirectionSafeOnRollout` 硬拒 `!cursor.moved`**：顶住可移动箱子触发推动的当帧 `SimKinematics` 会返回 `moved = false`，因此 `!cursor.moved` 仅在滚动重选评分阶段淘汰，不能在直通放行阶段一刀切否决。
 7. **坦克近距开炮与护盾/驻留期/半身边界协同防抖**：① 近距射钉使反事实 `simHazard` 落入 `<= 900ms` 回拉窗时，护盾若把 `move = NONE, placeBomb = true` 当作“原地停留 10 帧”否决并回拉撤炮，下一帧在真实 `hazard` 上又转回对准，会触发 30Hz 逐帧鬼畜，必须由规划与护盾共用「1 帧开炮 + 后续撤离」判据并在撤炮时切回真实 `hazard`；② 连射 `90ms` 炮口驻留期内必须保持炮口朝向并带 `extraPlaceAtMs1 = muzzleDwellRemMs` 预规划，否则巡航归心会把刚对准的炮口翻反；③ 半身框转向预检必须调用真实 `SimKinematics`（计入斜邻墙 `tryAlignOrNudge` 滑移）并禁止贴边转向跨出 `standCell`。
+8. **双泡踢钉半身连锁的亚格带宽、门控与帧序陷阱**：① 站在水泡邻格准备踢泡或 Stage B 后撤期内 `selfOnHazard` 恒为 `true`，且尚未跨出前泡逻辑格时 `selfCanPlaceBombNow` 因脚下已有前泡而为 `false`，主动踢泡与 Stage B 绝不能用这两个条件一刀切门控；② 后格侧向预偏置带宽度必须满足 `leanSpan + 1 > maxStepPxForSpeed(speedLevel)`，否则特定移速的 `33ms` 离散步长会单步跨过目标区间导致 `gain = 0` 中断预演；③ `BattleSimulation.step` 先增 `nowMs` 并执行 `flushPendingBombKickIfDue`、再执行 `applyMovement`，因此 `BotHazardModel` 对已锁存 `pendingKick` 的原格碰撞结束时刻须取 `max(0, dwellRem - 33)`，且非受困碰触型半身避险 `TOUCH_RECT`（`touchTargetX < 0`）须豁免短视界 MPC 接管，否则会在离膛当帧原地误等 1 帧或在封墙拐角处过冲 `1px` 错失 `150~180ms` 近钉瞬爆逃生窗。
 
 ---
 

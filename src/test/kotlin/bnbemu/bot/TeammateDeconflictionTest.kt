@@ -359,8 +359,8 @@ class TeammateDeconflictionTest {
             "常规出生 1v2/2v2 同格重叠帧占比应 < 3.0% (实际=${"%.2f".format(newNormal.sameCellPct)}%, legacy=${"%.2f".format(legacyNormal.sameCellPct)}%)",
         )
         assertTrue(
-            newNormal.maxClosePxRunMs <= 2_500L,
-            "常规出生 1v2/2v2 最长连续贴身重叠应 <= 2.5s (实际=${newNormal.maxClosePxRunMs}ms, legacy=${legacyNormal.maxClosePxRunMs}ms)",
+            newNormal.maxClosePxRunMs <= SimConfig().bombFuseMs,
+            "常规出生 1v2/2v2 最长连续贴身重叠（含防误踢开启后双人共享唯一亚格半身避弹点等待单颗 2.8s 水泡引爆）应 <= 2.8s (实际=${newNormal.maxClosePxRunMs}ms, legacy=${legacyNormal.maxClosePxRunMs}ms)",
         )
         assertTrue(
             newForced.sameCellPct < legacyForced.sameCellPct * 0.45,

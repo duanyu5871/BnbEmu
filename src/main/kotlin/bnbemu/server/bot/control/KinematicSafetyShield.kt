@@ -428,6 +428,18 @@ internal class KinematicSafetyShield {
             allowedKickBombId = allowedKickBombId,
             allowedKickDirIdx = allowedKickDirIdx,
         )
+        var triggersAllowedKick = allowedKickBombId >= 0 && hazard.didStepTriggerAllowedKick(
+            preX = startPosX,
+            preY = startPosY,
+            postX = jitterCursor.posX,
+            postY = jitterCursor.posY,
+            attemptedStepPx = jitterCursor.attemptedStepPx,
+            dir = dirEnum,
+            timeMs = 0,
+            selfSlotId = selfSlotId,
+            allowedKickBombId = allowedKickBombId,
+            allowedKickDirIdx = allowedKickDirIdx,
+        )
         if (!curOnFlameNow && invulnEndMs <= 60) {
             val jHitMs = hazard.firstHitboxUnsafeMs(jitterCursor.posX, jitterCursor.posY, max(0, invulnEndMs), 60)
             if (jHitMs != BotHazardModel.INF_TIME && jHitMs < curFirstUnsafeMs) {
@@ -454,7 +466,22 @@ internal class KinematicSafetyShield {
         ) {
             triggersStep1Kick = true
         }
-        if (!cursor.moved && !triggersStep1Kick) {
+        if (!triggersAllowedKick && allowedKickBombId >= 0 && hazard.didStepTriggerAllowedKick(
+                preX = startPosX,
+                preY = startPosY,
+                postX = cursor.posX,
+                postY = cursor.posY,
+                attemptedStepPx = cursor.attemptedStepPx,
+                dir = dirEnum,
+                timeMs = 0,
+                selfSlotId = selfSlotId,
+                allowedKickBombId = allowedKickBombId,
+                allowedKickDirIdx = allowedKickDirIdx,
+            )
+        ) {
+            triggersAllowedKick = true
+        }
+        if (!cursor.moved && !triggersStep1Kick && !triggersAllowedKick) {
             evalScratch.score = -9_000_000L
             evalScratch.survivedUntilMs = 0
             return evalScratch
