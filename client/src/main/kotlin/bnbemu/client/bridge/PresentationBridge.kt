@@ -533,7 +533,11 @@ class PresentationBridge(
             val it = _effects.iterator()
             while (it.hasNext()) {
                 val fx = it.next()
+                val wasWaitingItemPop = fx is VisualEffect.ItemPopIn && fx.isWaiting
                 fx.elapsedMs += dtMs
+                if (wasWaitingItemPop && !fx.isWaiting) {
+                    audio.playItemPop()
+                }
                 if (fx.isFinished) it.remove()
             }
         }
@@ -772,8 +776,10 @@ class PresentationBridge(
     }
 
     override fun onItemPicked(slotId: Int, row: Int, col: Int, itemSeq: Int, itemType: Int) {
-        val isCoin = BattleAttrCatalog.itemCategory(itemType) == BattleItemCategory.LUCCI
-        audio.playItemPick(isCoin = isCoin)
+        if (slotId == 0) {
+            val isCoin = BattleAttrCatalog.itemCategory(itemType) == BattleItemCategory.LUCCI
+            audio.playItemPick(isCoin = isCoin)
+        }
         val name = BattleAttrCatalog.itemSpec(itemType)?.name?.removePrefix("Item/") ?: "#$itemType"
         pushLog("${slotTag(slotId)} picked $name")
     }

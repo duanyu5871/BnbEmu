@@ -34,6 +34,7 @@ interface BattleAudio : Disposable {
     fun playTankMove() = Unit
     fun playTankRide() = Unit
     fun playItemPick(isCoin: Boolean = false)
+    fun playItemPop() = Unit
     fun playActorTrapped()
     fun playActorDied()
     fun playActorReleased() = Unit
@@ -57,6 +58,7 @@ object NoOpBattleAudio : BattleAudio {
     override fun playTankMove() = Unit
     override fun playTankRide() = Unit
     override fun playItemPick(isCoin: Boolean) = Unit
+    override fun playItemPop() = Unit
     override fun playActorTrapped() = Unit
     override fun playActorDied() = Unit
     override fun playActorReleased() = Unit
@@ -144,6 +146,7 @@ class GdxBattleAudio(
     private val sfxTankRide: LoadedSound? = preloadSoundWithDuration("Wave/Itm_TankRide.bin", DEFAULT_TANK_RIDE_COOLDOWN_NS)
     private val sfxItemPick: Sound? = preloadSound("Wave/Itm_ItemEaten.bin")
     private val sfxCoinPick: Sound? = preloadSound("Wave/Itm_TakeCoin.bin")
+    private val sfxItemPop: LoadedSound? = preloadSoundWithDuration("Wave/Itm_ItemPop.bin", DEFAULT_ITEM_POP_COOLDOWN_NS)
     private val sfxActorTrapped: Sound? = preloadSound("Wave/Cha_LockedIn.bin")
     private val sfxActorDied: Sound? = preloadSound("Wave/Cha_Die.bin")
     private val sfxActorReleased: Sound? = preloadSound("Wave/Cha_Release.bin")
@@ -159,6 +162,7 @@ class GdxBattleAudio(
     private val tankFireGate = SfxCooldownGate(sfxTankFire?.durationNs ?: DEFAULT_TANK_FIRE_COOLDOWN_NS, clockNs)
     private val tankMoveGate = SfxCooldownGate(sfxTankMove?.durationNs ?: DEFAULT_TANK_MOVE_COOLDOWN_NS, clockNs)
     private val tankRideGate = SfxCooldownGate(sfxTankRide?.durationNs ?: DEFAULT_TANK_RIDE_COOLDOWN_NS, clockNs)
+    private val itemPopGate = SfxCooldownGate(sfxItemPop?.durationNs ?: DEFAULT_ITEM_POP_COOLDOWN_NS, clockNs)
 
     private var lastPlaceNs: Long = 0L
     private var lastExplodeNs: Long = 0L
@@ -268,6 +272,13 @@ class GdxBattleAudio(
         sound.play(SFX_VOLUME)
     }
 
+    override fun playItemPop() {
+        if (muted) return
+        val sound = sfxItemPop?.sound ?: return
+        if (!itemPopGate.tryAcquire()) return
+        sound.play(SFX_VOLUME)
+    }
+
     override fun playActorTrapped() {
         if (muted) return
         val sound = sfxActorTrapped ?: return
@@ -333,6 +344,7 @@ class GdxBattleAudio(
         runCatching { sfxTankRide?.sound?.dispose() }
         runCatching { sfxItemPick?.dispose() }
         runCatching { sfxCoinPick?.dispose() }
+        runCatching { sfxItemPop?.sound?.dispose() }
         runCatching { sfxActorTrapped?.dispose() }
         runCatching { sfxActorDied?.dispose() }
         runCatching { sfxActorReleased?.dispose() }
@@ -384,6 +396,8 @@ class GdxBattleAudio(
         internal const val DEFAULT_TANK_MOVE_COOLDOWN_NS = 710_000_000L
         /** `Wave/Itm_TankRide.bin` 兜底冷却时长（原版 Ogg 实测 ~491.2ms，对齐 `sub_76B420` 单实例播毕冷却）。 */
         internal const val DEFAULT_TANK_RIDE_COOLDOWN_NS = 491_000_000L
+        /** `Wave/Itm_ItemPop.bin` 兜底冷却时长（原版 Ogg 实测 ~162.9ms，对齐 `sub_4719C1` / `sub_76B420` 单实例播毕冷却）。 */
+        internal const val DEFAULT_ITEM_POP_COOLDOWN_NS = 163_000_000L
 
         /** 从标准 44 字节 RIFF/WAVE PCM 字节数组中计算音频实际时长（纳秒）。 */
         internal fun wavDurationNs(wavBytes: ByteArray): Long {
