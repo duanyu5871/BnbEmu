@@ -123,6 +123,7 @@ ChangeStage: 97
 # op 122 = CUserDynamicInfo 的單值同步 (CUserDynamicInfo::Set 0x006E4E23, key = 本機玩家槽 0/1)
 UserDynamicInfoValue: 122
 ShopStringTable: 204
+DeleteItemResult: 206
 FxConfig: 212
 MyPageInfo: 227
 CoupleStateSync: 247

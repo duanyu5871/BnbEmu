@@ -116,6 +116,7 @@ UserInfoReq: 73
 MyPageReq: 301
 
 WatchUserInfoReq: 74
+DeleteItemReq: 269
 ChangeEquipReq: 273
 SweetieInfoReq: 288
 

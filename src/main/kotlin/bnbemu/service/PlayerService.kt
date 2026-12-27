@@ -40,6 +40,11 @@ data class PurchaseResult(
     val success: Boolean get() = status == PurchaseStatus.SUCCESS
 }
 
+data class DeleteItemOutcome(
+    val removed: Boolean,
+    val wasEquipped: Boolean = false,
+)
+
 /**
  * 玩家档案应用服务层。
  *
@@ -328,6 +333,25 @@ object PlayerService {
                 addedToBag = addedToBag,
                 removedFromBag = removedFromBag,
             )
+        }
+    }
+
+    /**
+     * 从玩家统一库存（优先背包未穿戴条目，其次已穿戴条目，镜像客户端 sub_65B8B6）删除指定物品并落盘。
+     */
+    fun deleteItem(userId: Int, itemId: Int): DeleteItemOutcome {
+        val profile = repository.findByUserId(userId) ?: return DeleteItemOutcome(removed = false)
+        synchronized(profile) {
+            val inv = profile.mutableInventory
+            val idx = inv.indexOfFirst { it.itemId == itemId && !it.isEquipped }
+                .takeIf { it != -1 }
+                ?: inv.indexOfFirst { it.itemId == itemId }
+            if (idx == -1) {
+                return DeleteItemOutcome(removed = false)
+            }
+            val removedEntry = inv.removeAt(idx)
+            repository.save(profile)
+            return DeleteItemOutcome(removed = true, wasEquipped = removedEntry.isEquipped)
         }
     }
 
