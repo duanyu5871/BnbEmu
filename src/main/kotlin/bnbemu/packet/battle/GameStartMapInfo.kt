@@ -42,23 +42,39 @@ fun assignSpawnPositions(
     mapId: Int,
     activeSlots: List<Int>,
     slotTeams: Map<Int, Int> = emptyMap(),
+): IntArray = assignSpawnPositions(
+    spawnCount = MapCatalog.spawnCount(mapId),
+    maxTeam = MapCatalog.maxTeamOf(mapId),
+    activeSlots = activeSlots,
+    slotTeams = slotTeams,
+    rng = spawnRandom,
+)
+
+/**
+ * 直接按地圖的出生點數與最大隊伍數分配出生點，供無協議 `mapId` 的本地模擬器與真實服務端共用同一套規則。
+ */
+fun assignSpawnPositions(
+    spawnCount: Int,
+    maxTeam: Int,
+    activeSlots: List<Int>,
+    slotTeams: Map<Int, Int> = emptyMap(),
+    rng: Random = spawnRandom,
 ): IntArray {
     val out = IntArray(MAX_SESSION_SLOTS) { it }
     val validSlots = activeSlots.filter { it in 0 until MAX_SESSION_SLOTS }.distinct().sorted()
     if (validSlots.isEmpty()) return out
 
-    val spawnCount = MapCatalog.spawnCount(mapId)
-    val maxTeam = MapCatalog.maxTeamOf(mapId)
+    val effectiveSpawnCount = spawnCount.coerceIn(1, MAX_SESSION_SLOTS)
 
-    if (slotTeams.isNotEmpty() && maxTeam in 2 until spawnCount && spawnCount % maxTeam == 0) {
+    if (slotTeams.isNotEmpty() && maxTeam in 2 until effectiveSpawnCount && effectiveSpawnCount % maxTeam == 0) {
         val groupedByTeam = LinkedHashMap<Int, MutableList<Int>>()
         for (slot in validSlots) {
             val team = slotTeams[slot] ?: slot
             groupedByTeam.getOrPut(team) { mutableListOf() }.add(slot)
         }
         if (groupedByTeam.size <= maxTeam) {
-            val groupSize = spawnCount / maxTeam
-            val shuffledZones = (0 until maxTeam).shuffled(spawnRandom)
+            val groupSize = effectiveSpawnCount / maxTeam
+            val shuffledZones = (0 until maxTeam).shuffled(rng)
             val overflowSlots = mutableListOf<Int>()
             val leftoverSpawns = mutableListOf<Int>()
 
@@ -66,7 +82,7 @@ fun assignSpawnPositions(
             for (teamIdx in teams.indices) {
                 val zone = shuffledZones[teamIdx]
                 val zoneStart = zone * groupSize
-                val zoneSpawns = (zoneStart until zoneStart + groupSize).shuffled(spawnRandom)
+                val zoneSpawns = (zoneStart until zoneStart + groupSize).shuffled(rng)
                 val members = teams[teamIdx].value
                 members.forEachIndexed { idx, slot ->
                     if (idx < zoneSpawns.size) {
@@ -87,7 +103,7 @@ fun assignSpawnPositions(
                 }
             }
             if (overflowSlots.isNotEmpty()) {
-                val shuffledLeftovers = leftoverSpawns.shuffled(spawnRandom)
+                val shuffledLeftovers = leftoverSpawns.shuffled(rng)
                 overflowSlots.forEachIndexed { idx, slot ->
                     if (idx < shuffledLeftovers.size) {
                         out[slot] = shuffledLeftovers[idx]
@@ -98,7 +114,7 @@ fun assignSpawnPositions(
         }
     }
 
-    val order = MapCatalog.spawnPermutation(mapId, spawnRandom)
+    val order = (0 until effectiveSpawnCount).shuffled(rng).toIntArray()
     validSlots.forEachIndexed { i, slot -> if (i < order.size) out[slot] = order[i] }
     return out
 }

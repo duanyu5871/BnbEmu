@@ -963,4 +963,91 @@ class LocalPlayDriverTest {
         assertEquals(1, flamesAtB2.size, "Chained bomb arm must still extend beyond primary bomb reach")
         assertEquals(15 * 3 + 1 + 14, flamesAtB2.single().actionId)
     }
+
+    @Test
+    fun `local play shuffles spawn positions across resets and stays deterministic with fixedSeed`() {
+        val driver = LocalPlayDriver(mapName = "Patrit14", botCount = 3, botBrainId = "dummy", fixedSeed = null)
+        val observed = mutableSetOf<List<Int>>()
+        repeat(24) {
+            val indices = (0..3).map { slot -> driver.slotSpawnIndices.getValue(slot) }
+            assertEquals(4, indices.distinct().size, "Each active slot must receive a distinct spawn index")
+            for (slot in 0..3) {
+                val expectedPx = requireNotNull(driver.mapTemplate.spawnPixel(indices[slot]))
+                assertEquals(expectedPx.first, driver.sim.slots[slot].posX)
+                assertEquals(expectedPx.second, driver.sim.slots[slot].posY)
+            }
+            observed += indices
+            driver.reset()
+        }
+        assertTrue(observed.size > 1, "Spawn assignments should vary across resets when fixedSeed is null")
+
+        val fixed = LocalPlayDriver(mapName = "Patrit14", botCount = 3, botBrainId = "dummy", fixedSeed = 2026)
+        val firstSpawns = fixed.slotSpawnIndices
+        fixed.reset()
+        assertEquals(firstSpawns, fixed.slotSpawnIndices, "Fixed seed must keep spawn positions deterministic across reset")
+    }
+
+    @Test
+    fun `local play assigns team-zoned spawns on team maps matching server rules`() {
+        // Camp02: maxTeam=2, maxPlayer=8 -> [0..3] 与 [4..7] 分居铁丝网两侧
+        var playerInZone0 = 0
+        var playerInZone1 = 0
+        for (seed in 1..32) {
+            val driver = LocalPlayDriver(mapName = "Camp02", botCount = 3, botBrainId = "dummy", fixedSeed = seed)
+            val p0Spawn = driver.slotSpawnIndices.getValue(0)
+            val botSpawns = (1..3).map { driver.slotSpawnIndices.getValue(it) }
+            val p0Zone = p0Spawn / 4
+            val botZones = botSpawns.map { it / 4 }.toSet()
+            assertEquals(1, botZones.size, "All enemy bots on Camp02 1v3 must spawn in the same team zone: $botSpawns")
+            assertNotEquals(p0Zone, botZones.single(), "Player and bots must spawn on opposite sides of Camp02")
+            if (p0Zone == 0) playerInZone0++ else playerInZone1++
+        }
+        assertTrue(playerInZone0 > 0 && playerInZone1 > 0, "Team zones should randomly swap across seeds")
+
+        // Camp02 1v7：敌方 7 人超出单侧 4 人容量时，先占满对侧全部 4 点再补齐剩余 3 点
+        for (seed in 1..16) {
+            val driver = LocalPlayDriver(mapName = "Camp02", botCount = 7, botBrainId = "dummy", fixedSeed = seed)
+            val allSpawns = (0..7).map { driver.slotSpawnIndices.getValue(it) }
+            assertEquals((0..7).toList(), allSpawns.sorted(), "Camp02 1v7 must cover all 8 spawns without duplicates")
+            val p0Zone = allSpawns[0] / 4
+            val oppositeBots = (1..7).count { allSpawns[it] / 4 != p0Zone }
+            assertEquals(4, oppositeBots, "Bots must fill all 4 spawns on the opposite side before overflowing")
+        }
+
+        // Camp05: maxTeam=4, maxPlayer=8 -> 4 个 2 人队区 [0..1], [2..3], [4..5], [6..7]
+        val fourTeams = mapOf(0 to 0, 1 to 1, 2 to 2, 3 to 3, 4 to 0, 5 to 1, 6 to 2, 7 to 3)
+        for (seed in 1..16) {
+            val driver = LocalPlayDriver(
+                mapName = "Camp05",
+                botCount = 7,
+                botBrainId = "dummy",
+                fixedSeed = seed,
+                customSlotTeams = fourTeams,
+            )
+            val zones = (0..3).map { t ->
+                setOf(
+                    driver.slotSpawnIndices.getValue(t) / 2,
+                    driver.slotSpawnIndices.getValue(t + 4) / 2,
+                )
+            }
+            zones.forEach { assertEquals(1, it.size, "Teammates on Camp05 must share the same team zone") }
+            assertEquals(4, zones.map { it.single() }.distinct().size, "Four teams must occupy 4 distinct zones")
+        }
+    }
+
+    @Test
+    fun `DuelReplayDriver keeps fixed LlmDuelCli spawn order`() {
+        val session = bnbemu.utils.headless.LlmDuelCli.DuelSession(
+            mapName = "Camp02",
+            botCount = 3,
+            seed = 999,
+            botBrainId = "dummy",
+        )
+        val replay = DuelReplayDriver(session)
+        for (slotId in 0..3) {
+            val expectedPx = requireNotNull(replay.mapTemplate.spawnPixel(slotId))
+            assertEquals(expectedPx.first, replay.sim.slots[slotId].posX)
+            assertEquals(expectedPx.second, replay.sim.slots[slotId].posY)
+        }
+    }
 }

@@ -4,6 +4,7 @@ import bnbemu.data.ActiveItemKind
 import bnbemu.data.MapCatalog
 import bnbemu.data.MapTemplate
 import bnbemu.domain.CharacterType
+import bnbemu.packet.battle.assignSpawnPositions
 import bnbemu.server.bot.BotBrain
 import bnbemu.server.bot.BotBrainRegistry
 import bnbemu.server.bot.BotMoveDirection
@@ -31,6 +32,7 @@ class LocalPlayDriver(
     val botBomberId: Int = DEFAULT_BOT_BOMBER_ID,
     bombRepeatDelayMs: Long = DEFAULT_BOMB_REPEAT_DELAY_MS,
     tankBombRepeatIntervalMs: Long = DEFAULT_TANK_BOMB_REPEAT_INTERVAL_MS,
+    private val customSlotTeams: Map<Int, Int> = emptyMap(),
 ) : BattleDriver {
 
     val botCount: Int = botCount.coerceIn(1, 7)
@@ -66,6 +68,10 @@ class LocalPlayDriver(
     override val isSeekable: Boolean = false
 
     var activeSeed: Int = fixedSeed ?: nextRandomSeed()
+        private set
+
+    /** 本局各参战槽位分配到的地图出生点编号（对齐服务端 `assignSpawnPositions`）。 */
+    var slotSpawnIndices: Map<Int, Int> = emptyMap()
         private set
 
     override val modeLabel: String
@@ -132,10 +138,33 @@ class LocalPlayDriver(
         bots = List(botCount) {
             BotBrainRegistry.create(botBrainId).also { it.reset() }
         }
+        val activeSlots = (0..botCount).toList()
+        val resolvedSlotTeams = activeSlots.associateWith { slotId ->
+            customSlotTeams[slotId] ?: if (slotId == 0) 0 else 1
+        }
+        val assignedSpawns = assignSpawnPositions(
+            spawnCount = mapTemplate.maxPlayer,
+            maxTeam = mapTemplate.maxTeam,
+            activeSlots = activeSlots,
+            slotTeams = resolvedSlotTeams,
+            rng = Random(activeSeed),
+        )
+        slotSpawnIndices = activeSlots.associateWith { slotId -> assignedSpawns[slotId] }
+
         val slotSpecs = ArrayList<SimSlotSpec>(botCount + 1)
-        slotSpecs += SimSlotSpec(slotId = 0, teamId = 0, bomberId = playerBomberId, isSimulated = true)
-        for (i in 1..botCount) {
-            slotSpecs += SimSlotSpec(slotId = i, teamId = 1, bomberId = botBomberId, isSimulated = true)
+        for (slotId in activeSlots) {
+            val teamId = resolvedSlotTeams.getValue(slotId)
+            val bomberId = if (slotId == 0) playerBomberId else botBomberId
+            val spawnIdx = assignedSpawns[slotId]
+            val spawnPx = mapTemplate.spawnPixel(spawnIdx)
+            slotSpecs += SimSlotSpec(
+                slotId = slotId,
+                teamId = teamId,
+                bomberId = bomberId,
+                isSimulated = true,
+                spawnPosX = spawnPx?.first ?: -1,
+                spawnPosY = spawnPx?.second ?: -1,
+            )
         }
         sim.resetFromMapTemplate(
             template = mapTemplate,
