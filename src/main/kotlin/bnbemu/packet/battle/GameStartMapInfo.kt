@@ -122,13 +122,19 @@ fun assignSpawnPositions(
 /**
  * 开局单槽位只读配置快照（解耦 GameStartMapInfo 与 Room 单例）。
  *
- * op 112 名册的**唯一**数据来源: 谁参战、出生点、角色、队伍全在这里带进来。
+ * op 112 名册的**唯一**数据来源: 谁参战、出生点、角色、队伍与防沉迷收益系数全在这里带进来。
+ *
+ * @property regulationRate 防沉迷收益系数百分比 (`0..100`)，写入每槽 17B 记录的第 3 个 `E4` (`param3`)。
+ *   客户端 `CA.exe 0x0051F5xx`（`CA.exe.c:243333`）在 `sub_6C054E(39) != 0` 时调用
+ *   `sub_6E4C2E(CUserDynamicInfo, localIdx, param3)` 写入 `+772`。若发 `0`，吃金币 `sub_460CAA`
+ *   会算出 `amount * 0 / 100 == 0` 并直接短路跳过 `CGOCoinEffect` 数额动画（经验道具 `action=100` 亦会归零）。
  */
 data class GameStartSlotConfig(
     val slotIdx: Int,
     val spawnPos: Int,
     val bomber: Int,
     val team: Int,
+    val regulationRate: Int = 100,
 )
 
 /**
@@ -156,7 +162,7 @@ data class GameStartSlotConfig(
  *       - Encode1: state (0)
  *       - Encode4: param1 (0)
  *       - Encode4: param2 (0)
- *       - Encode4: param3 (0)
+ *       - Encode4: param3 (防沉迷收益系数 0..100, 默认 100; sub_6C054E(39)!=0 时写入 CUserDynamicInfo+772)
  *   - Encode1: obsCount (觀戰人數, 0)
  *   - Encode1: field1 (0)
  *   - Encode1: field2 (0)
@@ -204,7 +210,7 @@ fun GameStartMapInfo(
         Encode1(0)
         Encode4(0)
         Encode4(0)
-        Encode4(0)
+        Encode4(cfg.regulationRate.coerceIn(0, 100))
     }
 
     Encode1(obsCount)

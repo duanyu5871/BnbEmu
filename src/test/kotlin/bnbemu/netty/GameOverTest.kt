@@ -831,4 +831,30 @@ class GameOverTest {
         val ops = drain().map(::opcodeOf)
         assertEquals(listOf(159, 146), ops, "击杀本地 AI 应按序广播 op 159 + op 146 以触发客户端 0x2A 死亡音效")
     }
+
+    @Test
+    fun testPickedGroundLucciCreditsWalletOnSettlement() {
+        val battle = room.startGame()
+        val bronzeType = bnbemu.data.BattleAttrCatalog.lucciItemTypeForValue(10)
+        val goldType = bnbemu.data.BattleAttrCatalog.lucciItemTypeForValue(50)
+        assertTrue(bronzeType >= 0 && goldType >= 0, "ItemAttr 必须包含 10/50 面额金币")
+
+        battle.sim.board.onBoxDestroyed(1, 2)
+        battle.sim.board.onBoxDestroyed(1, 3)
+        assertTrue(battle.sim.board.addGroundItem(itemSeq = 700, row = 1, col = 2, itemType = bronzeType, nowMs = 0L))
+        assertTrue(battle.sim.board.addGroundItem(itemSeq = 701, row = 1, col = 3, itemType = goldType, nowMs = 0L))
+
+        val lucciBefore = PlayerService.findByUserId(1)!!.lucci
+        assertTrue(battle.eatGroundItem(slotId = 0, row = 1, col = 2, itemSeq = 700, itemType = bronzeType))
+        // 重复上报同一空格不应重复累加
+        assertTrue(battle.eatGroundItem(slotId = 0, row = 1, col = 2, itemSeq = 700, itemType = bronzeType))
+        assertTrue(battle.eatGroundItem(slotId = 0, row = 1, col = 3, itemSeq = 701, itemType = goldType))
+        assertEquals(60, battle.sim.slots[0].pickedLucci, "slot 0 本局累计拾取金币应为 10 + 50 = 60")
+
+        val settlement = room.settleMatch(bnbemu.server.BattleSession.MatchOutcome.TeamWin(teamId = 0))
+        val expectedGain = room.battleConfig.winLucci + 60
+        assertEquals(expectedGain, settlement.slotRewards[0]?.lucciGained, "结算金币应包含胜场奖励 + 局内拾取金币")
+        assertEquals(lucciBefore + expectedGain, PlayerService.findByUserId(1)!!.lucci, "玩家钱包应同步累加局内拾取金币")
+        assertEquals(0, battle.sim.slots[0].pickedLucci, "结算消费后应清零，避免多关模式重复计入")
+    }
 }

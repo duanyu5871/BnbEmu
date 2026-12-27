@@ -824,11 +824,13 @@ class Room(
                 won -> config.winExpAfter
                 else -> config.loseExpAfter
             }
-            val lucciGain = when {
+            val baseLucciGain = when {
                 draw -> config.drawLucci
                 won -> config.winLucci
                 else -> config.loseLucci
             }
+            val pickedLucci = battle?.consumePickedLucci(idx) ?: 0
+            val lucciGain = baseLucciGain + pickedLucci
 
             val liveProfile = slot.humanProfile
             if (liveProfile != null) {

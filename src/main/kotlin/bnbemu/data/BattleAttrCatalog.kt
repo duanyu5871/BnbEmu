@@ -164,6 +164,19 @@ object BattleAttrCatalog {
     /** 金币面额 → `ItemAttr` 下标；-1 = 本版 `ItemAttr.bin` 无该面额。 */
     fun lucciItemTypeForValue(value: Int): Int = lucciItemTypeByValue[value] ?: -1
 
+    /**
+     * 查询局内道具对应的拾取金币面额（非金币道具返回 0）。
+     *
+     * 对齐 `CA.exe CItemMan_ApplyFieldItemEffect` (`0x0065FE86`)：
+     * - `action == 97 || action == 99` 时为金币 / 宝箱金币类；
+     * - `param1 == -1` 为动态面额道具（如 `LucciPocketRandom`），暂按当前 `EatItemResult` 占位值 10 计算（TODO）。
+     */
+    fun lucciValue(itemType: Int): Int {
+        val spec = itemSpec(itemType) ?: return 0
+        if (spec.action != 97 && spec.action != 99) return 0
+        return if (spec.param1 == -1) 10 else spec.param0.coerceAtLeast(0)
+    }
+
     fun itemCategory(itemType: Int): BattleItemCategory =
         itemSpec(itemType)?.category ?: BattleItemCategory.OTHER
 

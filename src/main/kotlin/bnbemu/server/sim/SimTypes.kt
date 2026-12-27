@@ -564,6 +564,9 @@ class SimSlotState(val slotId: Int) {
     var intentUseActiveItem: Boolean = false
     var intentActiveItemDir: BotMoveDirection = BotMoveDirection.NONE
 
+    /** 本局累计拾取的地面金币总额（结算时由 Room.settleMatch 消费并清零）。 */
+    var pickedLucci: Int = 0
+
     /** 本局吃过的可爆落道具记录（定长原语数组，零堆分配，对齐 CItemMan owner == slotId 语义）。 */
     val eatenItemSeqs: IntArray = IntArray(MAX_EATEN_ITEMS_PER_SLOT)
     val eatenItemTypes: IntArray = IntArray(MAX_EATEN_ITEMS_PER_SLOT)
@@ -681,6 +684,7 @@ class SimSlotState(val slotId: Int) {
         intentPlaceBomb = false
         intentUseActiveItem = false
         intentActiveItemDir = BotMoveDirection.NONE
+        pickedLucci = 0
         clearEatenItems()
         clearDeathDrops()
     }

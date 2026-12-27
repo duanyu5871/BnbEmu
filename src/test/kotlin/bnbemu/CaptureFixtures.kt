@@ -67,6 +67,8 @@ object CaptureFixtures {
                 spawnPos = OP112_SPAWN_ORDER[i],
                 bomber = CharacterType.Boz.value,
                 team = if (i == 0) 0 else 8,
+                // 抓包 cap/practice_s2c_op112_167B_0.bin 原值为 0，保留以供逐字节回归比对
+                regulationRate = 0,
             )
         }
 

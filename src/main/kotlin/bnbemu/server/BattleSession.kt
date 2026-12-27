@@ -527,6 +527,14 @@ class BattleSession(
 
     fun slotState(slotId: Int): BattleSlotState? = slotStates.getOrNull(slotId)
 
+    /** 取出并清零指定槽位本局累计拾取的地面金币（结算时由 Room.settleMatch 调用，避免多关模式重复计入）。 */
+    internal fun consumePickedLucci(slotId: Int): Int {
+        val slot = sim.slots.getOrNull(slotId) ?: return 0
+        val amount = slot.pickedLucci.coerceAtLeast(0)
+        slot.pickedLucci = 0
+        return amount
+    }
+
     fun updateSlotGrid(slotId: Int, gridX: Int, gridY: Int) {
         assertInEventLoop()
         if (isDestroyed) return

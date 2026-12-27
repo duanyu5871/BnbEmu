@@ -25,6 +25,8 @@ fun EatItemResult(
     Encode1(itemType)
     Encode1(1)
     Encode1(0)
+    // TODO: 动态面额金币道具（ItemAttr 中 param1 == -1，如 LucciPocketRandom，客户端在
+    // CItemMan_ApplyFieldItemEffect 会读取此处的 v21）目前暂写死为 10，后续按实际随机/配置面额下发。
     Encode4(10)
     Encode4(0)
     Encode4(0)

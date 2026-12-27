@@ -2287,6 +2287,10 @@ class BattleSimulation(
             if (BattleAttrCatalog.itemSpec(effectiveType)?.category == BattleItemCategory.SUPERMAN) {
                 s.activateSuperman(nowMs, config.supermanDurationMs)
             }
+            val lucciValue = BattleAttrCatalog.lucciValue(effectiveType)
+            if (lucciValue > 0) {
+                s.pickedLucci += lucciValue
+            }
         }
         if (effectiveType >= 0 &&
             !(isVehicle && wasRiding) &&

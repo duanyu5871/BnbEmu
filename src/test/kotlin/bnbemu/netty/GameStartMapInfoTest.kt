@@ -607,4 +607,34 @@ class GameStartMapInfoTest {
         ch.finishAndReleaseAll()
         return spawns
     }
+
+    @Test
+    fun testGameStartMapInfoDefaultRegulationRateIs100() {
+        val configs = listOf(
+            GameStartSlotConfig(slotIdx = 0, spawnPos = 0, bomber = 5, team = 0),
+            GameStartSlotConfig(slotIdx = 1, spawnPos = 1, bomber = 5, team = 8, regulationRate = 50),
+            GameStartSlotConfig(slotIdx = 2, spawnPos = 2, bomber = 5, team = 8, regulationRate = 999),
+            GameStartSlotConfig(slotIdx = 3, spawnPos = 3, bomber = 5, team = 8, regulationRate = -5),
+        )
+        val pkt = GameStartMapInfo(slotConfigs = configs)
+        val buf = Unpooled.buffer()
+        pkt.encode(SendPacketBase(buf))
+
+        buf.Decode4          // randomSeed
+        buf.Decode2          // themeId
+        buf.DecodeCipherStr  // mapName
+        buf.Decode4          // mapId
+        buf.Decode1          // gameOptions
+        buf.Decode1          // flag
+        val slotCount = buf.Decode1
+        assertEquals(4, slotCount)
+
+        val rates = (0 until slotCount).map {
+            repeat(5) { buf.Decode1 } // slotIdx / spawnPos / bomber / team / state
+            buf.Decode4               // param1
+            buf.Decode4               // param2
+            buf.Decode4               // param3 = regulationRate
+        }
+        assertEquals(listOf(100, 50, 100, 0), rates, "op112 param3 必须默认 100 并钳制到 0..100")
+    }
 }
