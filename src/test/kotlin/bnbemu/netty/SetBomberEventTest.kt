@@ -409,4 +409,59 @@ class SetBomberEventTest {
             ch.finish()
         }
     }
+
+    @Test
+    fun testLaunchedBombIntoPinPillarDetonatesAtFrontCellOnCamp05() {
+        val cs = ClientSocket()
+        val ch = EmbeddedChannel(cs)
+        val room = Room.enter(Room(executor = ch.eventLoop()))
+        try {
+            val tester = PlayerService.registerProfile(PlayerProfile(userId = 2, username = "tester2", charName = "tester2"))
+            room.slots[0].assignHuman(tester.userId, cs)
+            room.mapId = MapCatalog.refByName("Camp05")!!.mapId
+            val battle = room.startGame()
+            // Camp05 (3,0) 为 Tile16_Static/PinPillar04（右面有钉）
+            assertEquals(bnbemu.data.TileDirMask.BIT_RIGHT, battle.sim.board.pinPillarMaskAt(3, 0))
+            ch.outboundMessages().clear()
+
+            // C→S op 106 发射泡：origin=(3,2) -> landing=(3,1) dir=0(LEFT)
+            val bodyBuf = Unpooled.buffer()
+            with(SendPacketBase(bodyBuf)) {
+                Encode2(0)
+                Encode1(0)
+                Encode4(42)
+                Encode1(3)
+                Encode1(2)
+                Encode1(0)
+                Encode1(1 or BOMB_FLAG_LAUNCHED)
+                Encode1(3)
+                Encode1(1)
+                Encode1(0)
+                Encode2(2000)
+            }
+            val rawBody = ByteArray(bodyBuf.readableBytes()).also { bodyBuf.readBytes(it) }
+            with(SetBomberEventReq) { Unpooled.wrappedBuffer(rawBody).handle(cs) }
+
+            val bombId = firstServerBombId
+            val bomb = awaitBomb(battle, bombId)
+            assertEquals(3, bomb.gridRow)
+            assertEquals(1, bomb.gridCol)
+            assertTrue(bomb.isMoving)
+            assertEquals(0L, bomb.landingFuseMs)
+            assertTrue(bomb.detonatesOnPinPillar)
+            assertFalse(battle.launchedBombActivationPending(bombId))
+
+            val expectedTravelMs = BattleSimulation.estimateClientBombSlideMs(3, 2, 3, 1) +
+                BattleSession.LAUNCHED_BOMB_PIN_FALLBACK_MARGIN_MS
+            val baseNow = battle.sim.nowMs
+            battle.sim.advanceBombsAt(baseNow + expectedTravelMs - 1L)
+            assertNotNull(battle.getBomb(bombId))
+            battle.sim.advanceBombsAt(baseNow + expectedTravelMs)
+            assertEquals(null, battle.getBomb(bombId))
+            assertTrue(battle.sim.board.isCellOnFlame(3, 1, baseNow + expectedTravelMs))
+        } finally {
+            Room.leave()
+            ch.finish()
+        }
+    }
 }

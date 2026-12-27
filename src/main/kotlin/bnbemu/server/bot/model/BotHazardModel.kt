@@ -66,6 +66,7 @@ internal class BotHazardModel {
     var hasObstacle = BooleanArray(0)
         private set
     var isPinTile = BooleanArray(0)
+    var pinPillarMask = ByteArray(0)
         private set
     var cellFlameRemMs = IntArray(0)
         private set
@@ -151,6 +152,7 @@ internal class BotHazardModel {
             isMovableBox = BooleanArray(count)
             hasObstacle = BooleanArray(count)
             isPinTile = BooleanArray(count)
+            pinPillarMask = ByteArray(count)
             cellFlameRemMs = IntArray(count)
             boxDestroyMs = IntArray(count)
             boxWalkableMs = IntArray(count)
@@ -230,6 +232,7 @@ internal class BotHazardModel {
                 boxLastHitWaveMs[idx] = -1
                 hasObstacle[idx] = obs.hasObstacleAt(r, c)
                 isPinTile[idx] = obs.isPinTileAt(r, c)
+                pinPillarMask[idx] = (obs.pinPillarMaskAt(r, c) and TileDirMask.ALL).toByte()
                 val fRem = obs.flameRemainingMsAt(r, c).coerceIn(0, MAX_HORIZON_MS)
                 cellFlameRemMs[idx] = fRem
                 if (fRem > maxEvent) maxEvent = fRem
@@ -378,9 +381,9 @@ internal class BotHazardModel {
                 val launchDir = obs.bombPendingLaunchDirAt(i)
                 resolvePreSlide(slideScratch, br, bc, launchDir, launchRem, excludeSlotId = owner)
                 if (slideScratch.farRow == br && slideScratch.farCol == bc) {
-                    // 前方紧邻被阻挡：退化为炮口格原地静止水泡
+                    // 前方紧邻被阻挡：若紧邻钉柱带钉面则当帧贴柱瞬爆，否则退化为炮口格原地静止水泡
                     finalCell = originCell
-                    effectiveRem = if (isPinTile[originCell]) {
+                    effectiveRem = if (isPinTile[originCell] || slideScratch.hitPin) {
                         launchRem
                     } else {
                         (launchRem + obs.bombFuseMs.toInt()).coerceIn(0, MAX_HORIZON_MS)
@@ -454,11 +457,22 @@ internal class BotHazardModel {
                     } else {
                         resolvePreSlide(slideScratch, br, bc, kickDir, dwellRem, excludeSlotId = kicker)
                         if (slideScratch.farRow == br && slideScratch.farCol == bc) {
-                            if (isCounterfactualTarget) return false
-                            finalCell = originCell
-                            effectiveRem = (if (isRemote) min(rawRem, REMOTE_ASSUMED_MS) else rawRem)
-                                .coerceIn(0L, MAX_HORIZON_MS.toLong()).toInt()
-                            chainableFrom = 0
+                            if (slideScratch.hitPin) {
+                                // 贴柱 0 格踢泡撞上钉柱带钉面：原地延时 300ms 引爆
+                                if (isCounterfactualTarget) counterfactualKickApplied = true
+                                finalCell = originCell
+                                val pointBlankExplode = dwellRem + SimConfig.PIN_PILLAR_POINT_BLANK_KICK_MS.toInt()
+                                val origRem = (if (isRemote) min(rawRem, REMOTE_ASSUMED_MS) else rawRem)
+                                    .coerceIn(0L, MAX_HORIZON_MS.toLong()).toInt()
+                                effectiveRem = min(origRem, pointBlankExplode).coerceIn(0, MAX_HORIZON_MS)
+                                chainableFrom = 0
+                            } else {
+                                if (isCounterfactualTarget) return false
+                                finalCell = originCell
+                                effectiveRem = (if (isRemote) min(rawRem, REMOTE_ASSUMED_MS) else rawRem)
+                                    .coerceIn(0L, MAX_HORIZON_MS.toLong()).toInt()
+                                chainableFrom = 0
+                            }
                         } else {
                             if (isCounterfactualTarget) counterfactualKickApplied = true
                             finalCell = slideScratch.simRow * cCount + slideScratch.simCol
@@ -808,7 +822,14 @@ internal class BotHazardModel {
             hasActiveBomb = { r, c -> preSlideBombUntilMs[r * cols + c] > slideStartMs },
             hasObstacle = { r, c -> hasObstacle[r * cols + c] },
             hasBlockingActor = { r0, c0, r1, c1 -> hasBlockingActorForSlide(r0, c0, r1, c1, excludeSlotId) },
+            isPinPillarHit = { r, c, dirIdx -> isPinPillarHit(r, c, dirIdx) },
         )
+    }
+
+    fun isPinPillarHit(pillarRow: Int, pillarCol: Int, moveDirIndex: Int): Boolean {
+        if (pillarRow !in 0 until rows || pillarCol !in 0 until cols || moveDirIndex !in 0..3) return false
+        val mask = pinPillarMask[pillarRow * cols + pillarCol].toInt() and TileDirMask.ALL
+        return mask != TileDirMask.NONE && TileDirMask.hitsPinPillarFace(mask, moveDirIndex)
     }
 
     private fun buildSafeIntervals() {
@@ -1253,6 +1274,7 @@ internal class BotHazardModel {
                 (extraActorBlockedCell >= 0 && r1 * cols + c1 == extraActorBlockedCell) ||
                     hasBlockingActorForSlide(r0, c0, r1, c1, excludeSlotId, excludeSlotId2)
             },
+            isPinPillarHit = { r, c, dirIdx -> isPinPillarHit(r, c, dirIdx) },
         )
     }
 
@@ -1467,7 +1489,7 @@ internal class BotHazardModel {
         if (candidateIdx < 0) return -1
 
         resolveSlideAt(kickSlideScratch, bombRow, bombCol, dir, timeMs, excludeSlotId = selfSlotId)
-        return if (kickSlideScratch.farRow != bombRow || kickSlideScratch.farCol != bombCol) candidateIdx else -1
+        return if (kickSlideScratch.farRow != bombRow || kickSlideScratch.farCol != bombCol || kickSlideScratch.hitPin) candidateIdx else -1
     }
 
     /** 计算某格在 `timeMs` 时刻四向可安全跨入的邻格数（0..4）。 */

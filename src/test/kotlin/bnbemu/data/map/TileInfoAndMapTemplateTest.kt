@@ -4,6 +4,7 @@ import bnbemu.data.BattleAttrCatalog
 import bnbemu.data.BattleItemCategory
 import bnbemu.data.MapCatalog
 import bnbemu.data.ObjectTableCatalog
+import bnbemu.data.TileDirMask
 import bnbemu.data.TileInfoCatalog
 import bnbemu.data.TileKind
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -88,6 +89,46 @@ class TileInfoAndMapTemplateTest {
         val retroCamp01 = MapCatalog.byName.getValue("RetroCampN01")
         assertTrue(retroCamp01.initialTileAt(0, 0).isPinTile)
         assertTrue(retroCamp01.initialTileAt(8, 5).isPinTile)
+    }
+
+    @Test
+    fun `pin pillar static tiles parse all 5 directional variants accurately without polluting non-pillar tiles`() {
+        // Tile16_Static/PinPillar01..05 对应 Tile16/Pin pillar*.bin
+        assertEquals(TileDirMask.ALL, TileInfoCatalog.ofName("Tile16_Static/PinPillar01")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_DOWN, TileInfoCatalog.ofName("Tile16_Static/PinPillar02")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_LEFT, TileInfoCatalog.ofName("Tile16_Static/PinPillar03")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_RIGHT, TileInfoCatalog.ofName("Tile16_Static/PinPillar04")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_UP, TileInfoCatalog.ofName("Tile16_Static/PinPillar05")?.pinPillarMask)
+
+        // Tile62_Static/PinPillar* 对应 Tile62/PinPillar*.bin
+        assertEquals(TileDirMask.ALL, TileInfoCatalog.ofName("Tile62_Static/PinPillar")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_DOWN, TileInfoCatalog.ofName("Tile62_Static/PinPillar_down")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_LEFT, TileInfoCatalog.ofName("Tile62_Static/PinPillar_left")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_RIGHT, TileInfoCatalog.ofName("Tile62_Static/PinPillar_right")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_UP, TileInfoCatalog.ofName("Tile62_Static/PinPillar_up")?.pinPillarMask)
+
+        // TileSquare 兼容集中的钉柱保持一致，但 TileSquare/*Box* 脏字节不得被误判为钉柱
+        assertEquals(TileDirMask.ALL, TileInfoCatalog.ofName("TileSquare/16Static_PinPillar01")?.pinPillarMask)
+        assertEquals(TileDirMask.BIT_LEFT, TileInfoCatalog.ofName("TileSquare/16Static_PinPillar03")?.pinPillarMask)
+        assertEquals(TileDirMask.NONE, TileInfoCatalog.ofName("TileSquare/07Box_Clam00")?.pinPillarMask)
+        assertEquals(TileDirMask.NONE, TileInfoCatalog.ofName("TileSquare/02Box_Box00")?.pinPillarMask)
+        assertEquals(TileDirMask.NONE, TileInfoCatalog.ofName("Tile00_Static/HouseBlue")?.pinPillarMask)
+        assertEquals(TileDirMask.NONE, TileInfoCatalog.ofName("Tile16_Ground/PinGround01")?.pinPillarMask)
+
+        // 真实地图 Camp05 四边与 RetroCampN02 实测校验
+        val camp05 = MapCatalog.byName.getValue("Camp05")
+        assertEquals(TileKind.WALL, camp05.initialTileAt(0, 2).kind)
+        assertEquals(TileDirMask.BIT_DOWN, camp05.initialTileAt(0, 2).pinPillarMask)
+        assertEquals(TileDirMask.BIT_LEFT, camp05.initialTileAt(2, 14).pinPillarMask)
+        assertEquals(TileDirMask.BIT_RIGHT, camp05.initialTileAt(3, 0).pinPillarMask)
+        assertEquals(TileDirMask.BIT_UP, camp05.initialTileAt(12, 4).pinPillarMask)
+
+        val retroCamp02 = MapCatalog.byName.getValue("RetroCampN02")
+        assertEquals(TileDirMask.BIT_RIGHT, retroCamp02.initialTileAt(5, 0).pinPillarMask)
+        assertEquals(TileDirMask.BIT_LEFT, retroCamp02.initialTileAt(5, 14).pinPillarMask)
+        assertEquals(TileDirMask.ALL, retroCamp02.initialTileAt(6, 4).pinPillarMask)
+        assertFalse(retroCamp02.initialTileAt(6, 4).walkable)
+        assertTrue(retroCamp02.initialTileAt(6, 4).blocksFlame)
     }
 
     @Test

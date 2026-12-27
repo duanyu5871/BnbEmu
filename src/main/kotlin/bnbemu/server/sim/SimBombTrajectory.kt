@@ -20,8 +20,11 @@ class SimSlideResult {
     /** 服务端物理权威落点列（经途中首个固定钉子格截断后）。 */
     var simCol: Int = 0
 
-    /** 途中（含首尾）是否命中固定钉子格并触发截断即爆。 */
+    /** 途中（含首尾）是否命中固定钉子格或落点前方钉柱带钉面并触发瞬爆。 */
     var hitPin: Boolean = false
+
+    /** 是否由落点前方静态钉柱（PinPillar）带钉面触发瞬爆（区别于地面固定钉子格截断）。 */
+    var hitPinPillar: Boolean = false
 
     /** 有效落点轨迹途中是否穿过了至少一格铁丝网。 */
     var crossedBarbedWire: Boolean = false
@@ -35,6 +38,7 @@ class SimSlideResult {
         simRow = row
         simCol = col
         hitPin = false
+        hitPinPillar = false
         crossedBarbedWire = false
         travelMs = 0L
     }
@@ -169,6 +173,7 @@ object SimBombTrajectory {
         hasObstacle: (row: Int, col: Int) -> Boolean,
         hasBlockingActor: (fromRow: Int, fromCol: Int, toRow: Int, toCol: Int) -> Boolean,
         pinFallbackMarginMs: Long = 0L,
+        isPinPillarHit: (pillarRow: Int, pillarCol: Int, moveDirIndex: Int) -> Boolean = { _, _, _ -> false },
     ) {
         if (dir == BotMoveDirection.NONE) {
             out.setNoMove(fromRow, fromCol)
@@ -202,7 +207,20 @@ object SimBombTrajectory {
         }
 
         if (landRow == fromRow && landCol == fromCol) {
-            out.setNoMove(fromRow, fromCol)
+            val nextR = fromRow + dir.dy
+            val nextC = fromCol + dir.dx
+            if (nextR in 0 until height && nextC in 0 until width && isPinPillarHit(nextR, nextC, dir.dirIndex)) {
+                out.farRow = fromRow
+                out.farCol = fromCol
+                out.simRow = fromRow
+                out.simCol = fromCol
+                out.hitPin = true
+                out.hitPinPillar = true
+                out.crossedBarbedWire = false
+                out.travelMs = 0L
+            } else {
+                out.setNoMove(fromRow, fromCol)
+            }
             return
         }
 
@@ -217,6 +235,7 @@ object SimBombTrajectory {
             out.simRow = pinRow
             out.simCol = pinCol
             out.hitPin = true
+            out.hitPinPillar = false
             out.travelMs = (estimateClientLaunchedBombPinHitMs(
                 originRow = fromRow,
                 originCol = fromCol,
@@ -226,10 +245,16 @@ object SimBombTrajectory {
                 pinCol = pinCol,
             ) + pinFallbackMarginMs.coerceAtLeast(0L)).coerceAtLeast(SimConfig.CLIENT_TICK_MS)
         } else {
+            val nextR = landRow + dir.dy
+            val nextC = landCol + dir.dx
+            val hitPillar = nextR in 0 until height && nextC in 0 until width &&
+                isPinPillarHit(nextR, nextC, dir.dirIndex)
             out.simRow = landRow
             out.simCol = landCol
-            out.hitPin = false
-            out.travelMs = estimateClientBombSlideMs(fromRow, fromCol, landRow, landCol)
+            out.hitPin = hitPillar
+            out.hitPinPillar = hitPillar
+            val baseSlideMs = estimateClientBombSlideMs(fromRow, fromCol, landRow, landCol)
+            out.travelMs = (baseSlideMs + if (hitPillar) pinFallbackMarginMs.coerceAtLeast(0L) else 0L)
                 .coerceAtLeast(SimConfig.CLIENT_TICK_MS)
         }
     }

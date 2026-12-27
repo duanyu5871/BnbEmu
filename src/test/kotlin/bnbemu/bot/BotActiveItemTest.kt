@@ -747,7 +747,8 @@ class BotActiveItemTest {
             assertEquals(botSlot, ndHdr and 0x0F)
             assertFalse(battle.slotState(botSlot)!!.isTrapped)
 
-            // D) 飞镖 (S→C op 147 ThrowDart 8B + 延时引爆)
+            // D) 飞镖 (S→C op 147 ThrowDart 8B + 延时引爆)：先跳过 Step C 脱困后的 480ms Release 动作硬直期
+            now += battle.sim.config.releaseAnimLockMs
             drain()
             // 清空 (5,9) 让水泡放在 (5,10)，从 (5,8) 向右射 2 格 = 80px
             battle.sim.board.onBoxDestroyed(5, 9)

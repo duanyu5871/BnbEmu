@@ -95,6 +95,8 @@ data class SimConfig(
 
     companion object {
         const val CLIENT_TICK_MS = 30L
+        /** 贴柱 0 格踢泡撞上钉柱带钉面时的延时引爆时长（ms，对齐 CA.exe `sub_54CCBC` 发 C→S op 108 `delayMs = 300`）。 */
+        const val PIN_PILLAR_POINT_BLANK_KICK_MS = 300L
         /** 受困水泡内极慢移动步进周期（对齐 CA.exe `0x469728` case 52..55：每 2 tick = 60ms 移动 1px ≈ 16.67 px/s）。 */
         const val TRAPPED_MOVE_TICK_MS = CLIENT_TICK_MS * 2L
         const val DEFAULT_TICK_MS = CLIENT_TICK_MS
@@ -705,6 +707,8 @@ class SimBomb {
     /** 是否为遥控水泡（C→S op 106 `bombFlags & 0x40`），用于危险时间图识别。 */
     var isRemote: Boolean = false
     var isSpecial: Boolean = false
+    /** 滑行/发射或贴柱踢泡命中钉柱（PinPillar）带钉面，将在落点（柱前一格）立即引爆。 */
+    var detonatesOnPinPillar: Boolean = false
     /** `-1` = 飞行/初始， `1` = 落地静止， `0` = 引爆。 */
     var state: Int = -1
     /** 坦克发射起飞前在炮口格的短暂驻留截止时刻（ms，`0L` 表示非待发射态；共享 [SimConfig.bombKickDelayMs]）。 */
@@ -737,6 +741,7 @@ class SimBomb {
         dst.isMoving = isMoving
         dst.isRemote = isRemote
         dst.isSpecial = isSpecial
+        dst.detonatesOnPinPillar = detonatesOnPinPillar
         dst.state = state
         dst.pendingLaunchAtMs = pendingLaunchAtMs
         dst.pendingLaunchDir = pendingLaunchDir
@@ -746,6 +751,7 @@ class SimBomb {
     fun clear() {
         active = false
         state = 0
+        detonatesOnPinPillar = false
         clearPendingLaunch()
         activateAtMs = 0L
     }

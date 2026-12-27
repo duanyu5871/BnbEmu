@@ -30,6 +30,8 @@ class SimBoard(
     private val blockTileId = ShortArray(cellCount) { -1 }
     /** ground 层固定钉子/地刺格（与 block 层正交；箱子被炸开/推走后钉子依然保留）。 */
     private val pinTileAtCell = BooleanArray(cellCount)
+    /** block 层静态钉柱（PinPillar）4-bit 带钉朝向掩码（[TileDirMask]；`0` 表示非钉柱）。 */
+    private val pinPillarMaskAtCell = ByteArray(cellCount)
     /** [TileKind.PASSABLE_HIDE] 格被水柱穿过时是否烧毁消失（草丛/植物 true，帐篷/冰屋 false）。 */
     private val passDestroyable = BooleanArray(cellCount)
     /** [TileKind.PASSABLE_HIDE] 格当前是否隐藏其中的角色与水泡。 */
@@ -133,6 +135,11 @@ class SimBoard(
             tileHp[idx] = src.durability.coerceIn(0, 127).toByte()
             blockTileId[idx] = src.blockTileId.toShort()
             pinTileAtCell[idx] = src.isPinTile
+            pinPillarMaskAtCell[idx] = if (src.kind == TileKind.WALL) {
+                (src.pinPillarMask and TileDirMask.ALL).toByte()
+            } else {
+                0
+            }
             passDestroyable[idx] = src.kind == TileKind.PASSABLE_HIDE && src.passDestroyable
             passHidesOccupants[idx] = src.kind == TileKind.PASSABLE_HIDE && src.passHidesOccupants
             passMoveMask[idx] = (src.passMoveMask and TileDirMask.ALL).toByte()
@@ -318,6 +325,36 @@ class SimBoard(
     fun isPinTileAtIndex(idx: Int): Boolean =
         idx in 0 until cellCount && pinTileAtCell[idx]
 
+    /** 静态钉柱（PinPillar）4-bit 带钉朝向掩码（[TileDirMask]；非钉柱或越界返回 [TileDirMask.NONE]）。 */
+    fun pinPillarMaskAt(row: Int, col: Int): Int =
+        if (inBounds(row, col)) pinPillarMaskAtCell[cellIndex(row, col)].toInt() and TileDirMask.ALL else TileDirMask.NONE
+
+    fun pinPillarMaskAtIndex(idx: Int): Int =
+        if (idx in 0 until cellCount) pinPillarMaskAtCell[idx].toInt() and TileDirMask.ALL else TileDirMask.NONE
+
+    /**
+     * 判定沿 [moveDirIndex]（`0=Left, 1=Up, 2=Right, 3=Down`）滑行/发射的水泡撞上 `(pillarRow, pillarCol)` 时，
+     * 是否命中该静态钉柱的带钉朝向面（对齐 CA.exe `sub_560935`）。
+     */
+    fun isPinPillarHitByMove(pillarRow: Int, pillarCol: Int, moveDirIndex: Int): Boolean {
+        if (!inBounds(pillarRow, pillarCol) || moveDirIndex !in 0..3) return false
+        val mask = pinPillarMaskAtCell[cellIndex(pillarRow, pillarCol)].toInt() and TileDirMask.ALL
+        return mask != TileDirMask.NONE && TileDirMask.hitsPinPillarFace(mask, moveDirIndex)
+    }
+
+    /**
+     * 判定停在 `(cellRow, cellCol)` 的水泡沿 [moveDirIndex] 前方紧邻一格是否为带钉朝向面对准本格的钉柱
+     * （对齐 CA.exe `CGOBomb_UpdateSlide` / `sub_54CCBC` 检查 `(row + dy, col + dx)`）。
+     */
+    fun isPinPillarAhead(cellRow: Int, cellCol: Int, moveDirIndex: Int): Boolean {
+        if (moveDirIndex !in 0..3) return false
+        return isPinPillarHitByMove(
+            pillarRow = cellRow + MOVE_DIR_DR[moveDirIndex],
+            pillarCol = cellCol + MOVE_DIR_DC[moveDirIndex],
+            moveDirIndex = moveDirIndex,
+        )
+    }
+
     /**
      * 沿 `(fromRow, fromCol) -> (toRow, toCol)` 的正交射线（含首尾）查找第一颗固定钉子格。
      * 命中返回打包坐标 `(row shl 16) or col`（无堆分配），未命中或非正交路径返回 `-1`。
@@ -394,6 +431,7 @@ class SimBoard(
             tileKindOrd[idx] = TILE_EMPTY_ORD
             tileHp[idx] = 0
             blockTileId[idx] = -1
+            pinPillarMaskAtCell[idx] = 0
             movableBoxSeqAtCell[idx] = -1
             boxSlideUntilAtCell[idx] = 0L
             hiddenItemSeq[idx] = -1
@@ -1062,6 +1100,9 @@ class SimBoard(
         private val DIR_DC = intArrayOf(0, 0, -1, 1)
         /** [DIR_DR]/[DIR_DC] 下标（0=Up, 1=Down, 2=Left, 3=Right）到 [TileDirMask] 方向位（0=Left, 1=Up, 2=Right, 3=Down）的映射。 */
         private val DIR_TO_MASK_INDEX = intArrayOf(1, 3, 0, 2)
+        /** 按 `dirIndex`（`0=Left, 1=Up, 2=Right, 3=Down`）索引的单格行列增量（对齐 CA.exe `dword_9886E4`/`dword_9886E8`）。 */
+        private val MOVE_DIR_DR = intArrayOf(0, -1, 0, 1)
+        private val MOVE_DIR_DC = intArrayOf(-1, 0, 1, 0)
 
         fun fromMapTemplate(
             template: MapTemplate?,

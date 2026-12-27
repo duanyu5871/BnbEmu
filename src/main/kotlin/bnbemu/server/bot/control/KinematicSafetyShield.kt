@@ -124,6 +124,12 @@ internal class KinematicSafetyShield {
                         outPlaceBomb = false
                     }
                 }
+            } else if (obs.selfIsTank && invulnEndMs < 650) {
+                val aimDir = if (proposedDirIdx in 0..3) BotHazardModel.DIR_ENUMS[proposedDirIdx] else obs.selfFacingDir
+                hazard.resolveSlideAt(tankSlideCheck, selfRow, selfCol, aimDir, 0, excludeSlotId = selfSlotId)
+                if (tankSlideCheck.farRow == selfRow && tankSlideCheck.farCol == selfCol && tankSlideCheck.hitPin) {
+                    outPlaceBomb = false
+                }
             }
         }
 

@@ -10,9 +10,11 @@ import bnbemu.server.sim.ActorBattleStats
 import bnbemu.server.sim.BattleSimulation
 import bnbemu.server.sim.SimBoard
 import bnbemu.server.sim.SimBomb
+import bnbemu.server.sim.SimBombTrajectory
 import bnbemu.server.sim.SimConfig
 import bnbemu.server.sim.SimKinematicCursor
 import bnbemu.server.sim.SimKinematics
+import bnbemu.server.sim.SimSlideResult
 import bnbemu.server.sim.SimSlotSpec
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -577,5 +579,115 @@ class SimBoardTest {
         val intoIce = board.computeFlameCells(3, 4, 2).toSet()
         assertFalse(board.cellIndex(3, 5) in intoIce)
         assertFalse(board.cellIndex(3, 6) in intoIce)
+    }
+
+    @Test
+    fun `pin pillar directional face checks and slide trajectory handle all 5 variants`() {
+        val board = buildBoard(width = 9, height = 7) { g ->
+            g[3 * 9 + 4] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_LEFT)
+            g[1 * 9 + 4] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_RIGHT)
+            g[5 * 9 + 4] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_UP)
+            g[1 * 9 + 1] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_DOWN)
+            g[3 * 9 + 7] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.ALL)
+            g[3 * 9 + 2] = InitialCellTile(TileKind.EMPTY, isPinTile = true)
+        }
+
+        // BIT_LEFT (3,4)：仅向右撞击（dirIndex=2）命中其左面
+        assertTrue(board.isPinPillarHitByMove(3, 4, moveDirIndex = 2))
+        assertFalse(board.isPinPillarHitByMove(3, 4, moveDirIndex = 0))
+        assertFalse(board.isPinPillarHitByMove(3, 4, moveDirIndex = 1))
+        assertFalse(board.isPinPillarHitByMove(3, 4, moveDirIndex = 3))
+        assertTrue(board.isPinPillarAhead(3, 3, moveDirIndex = 2))
+        assertFalse(board.isPinPillarAhead(3, 5, moveDirIndex = 0))
+
+        // BIT_RIGHT (1,4)：仅向左撞击（dirIndex=0）命中其右面
+        assertTrue(board.isPinPillarAhead(1, 5, moveDirIndex = 0))
+        assertFalse(board.isPinPillarAhead(1, 3, moveDirIndex = 2))
+
+        // BIT_UP (5,4)：仅向下撞击（dirIndex=3）命中其上面
+        assertTrue(board.isPinPillarAhead(4, 4, moveDirIndex = 3))
+        assertFalse(board.isPinPillarAhead(6, 4, moveDirIndex = 1))
+
+        // BIT_DOWN (1,1)：仅向上撞击（dirIndex=1）命中其下面
+        assertTrue(board.isPinPillarAhead(2, 1, moveDirIndex = 1))
+        assertFalse(board.isPinPillarAhead(0, 1, moveDirIndex = 3))
+
+        // ALL (3,7)：四个方向撞击均命中
+        assertTrue(board.isPinPillarAhead(3, 6, moveDirIndex = 2))
+        assertTrue(board.isPinPillarAhead(3, 8, moveDirIndex = 0))
+        assertTrue(board.isPinPillarAhead(2, 7, moveDirIndex = 3))
+        assertTrue(board.isPinPillarAhead(4, 7, moveDirIndex = 1))
+
+        // SimBombTrajectory.resolveSlide 验证：
+        // 1) 从 (3,5) 向右滑向四面钉柱 (3,7) -> 停在柱前 (3,6) 且 hitPin=true, hitPinPillar=true
+        val out = SimSlideResult()
+        SimBombTrajectory.resolveSlide(
+            out = out,
+            fromRow = 3,
+            fromCol = 5,
+            dir = bnbemu.server.bot.BotMoveDirection.RIGHT,
+            width = 9,
+            height = 7,
+            canProjectileStep = { r0, c0, r1, c1, d -> board.canProjectileStep(r0, c0, r1, c1, d) },
+            isWalkable = { r, c -> board.tileKindAt(r, c).walkable },
+            isBarbedWire = { r, c -> board.tileKindAt(r, c) == TileKind.BARBED_WIRE },
+            isPinTile = { r, c -> board.isPinTileAt(r, c) },
+            hasActiveBomb = { _, _ -> false },
+            hasObstacle = { _, _ -> false },
+            hasBlockingActor = { _, _, _, _ -> false },
+            isPinPillarHit = { r, c, d -> board.isPinPillarHitByMove(r, c, d) },
+        )
+        assertEquals(3, out.farRow)
+        assertEquals(6, out.farCol)
+        assertEquals(3, out.simRow)
+        assertEquals(6, out.simCol)
+        assertTrue(out.hitPin)
+        assertTrue(out.hitPinPillar)
+
+        // 2) 从 (3,0) 向右滑向 (3,4) 钉柱但途经 (3,2) 地面钉子 -> 优先在 (3,2) 地面钉子截断
+        SimBombTrajectory.resolveSlide(
+            out = out,
+            fromRow = 3,
+            fromCol = 0,
+            dir = bnbemu.server.bot.BotMoveDirection.RIGHT,
+            width = 9,
+            height = 7,
+            canProjectileStep = { r0, c0, r1, c1, d -> board.canProjectileStep(r0, c0, r1, c1, d) },
+            isWalkable = { r, c -> board.tileKindAt(r, c).walkable },
+            isBarbedWire = { r, c -> board.tileKindAt(r, c) == TileKind.BARBED_WIRE },
+            isPinTile = { r, c -> board.isPinTileAt(r, c) },
+            hasActiveBomb = { _, _ -> false },
+            hasObstacle = { _, _ -> false },
+            hasBlockingActor = { _, _, _, _ -> false },
+            isPinPillarHit = { r, c, d -> board.isPinPillarHitByMove(r, c, d) },
+        )
+        assertEquals(3, out.farRow)
+        assertEquals(3, out.farCol)
+        assertEquals(3, out.simRow)
+        assertEquals(2, out.simCol)
+        assertTrue(out.hitPin)
+        assertFalse(out.hitPinPillar)
+
+        // 3) 贴柱 0 格向右推撞 (3,4) 左面钉柱 -> far==(3,3), hitPin=true, hitPinPillar=true
+        SimBombTrajectory.resolveSlide(
+            out = out,
+            fromRow = 3,
+            fromCol = 3,
+            dir = bnbemu.server.bot.BotMoveDirection.RIGHT,
+            width = 9,
+            height = 7,
+            canProjectileStep = { r0, c0, r1, c1, d -> board.canProjectileStep(r0, c0, r1, c1, d) },
+            isWalkable = { r, c -> board.tileKindAt(r, c).walkable },
+            isBarbedWire = { r, c -> board.tileKindAt(r, c) == TileKind.BARBED_WIRE },
+            isPinTile = { r, c -> board.isPinTileAt(r, c) },
+            hasActiveBomb = { _, _ -> false },
+            hasObstacle = { _, _ -> false },
+            hasBlockingActor = { _, _, _, _ -> false },
+            isPinPillarHit = { r, c, d -> board.isPinPillarHitByMove(r, c, d) },
+        )
+        assertEquals(3, out.farRow)
+        assertEquals(3, out.farCol)
+        assertTrue(out.hitPin)
+        assertTrue(out.hitPinPillar)
     }
 }

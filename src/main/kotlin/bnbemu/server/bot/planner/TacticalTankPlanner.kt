@@ -371,8 +371,12 @@ internal class TacticalTankPlanner {
         hazard.resolveSlideAt(slideScratch, sr, sc, aimDir, arriveMs, excludeSlotId = selfSlotId)
         val isRemote = slideScratch.farRow != sr || slideScratch.farCol != sc
         if (!isRemote) {
-            // 模态二：0 格退化原地落泡
-            if (!obs.tileKindAt(sr, sc).walkable || hazard.isPinTile[standCell] || hazard.hasActiveBombAtCell(standCell, arriveMs)) {
+            // 模态二：0 格退化原地落泡（贴柱朝钉柱带钉面开火会当帧原地瞬爆，不得按 2.8s 普通泡评估）
+            if (!obs.tileKindAt(sr, sc).walkable ||
+                hazard.isPinTile[standCell] ||
+                slideScratch.hitPin ||
+                hazard.hasActiveBombAtCell(standCell, arriveMs)
+            ) {
                 return false
             }
             val fuseMs = (obs.bombFuseMs.toInt() - 150).coerceAtLeast(350)

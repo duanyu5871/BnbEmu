@@ -951,12 +951,17 @@ class BattleSession(
         if (prev == next && now - (bombMoveSentAt[bombId] ?: 0L) < config.bombMoveDedupeWindowMs) {
             return false
         }
+        sim.syncClock(now)
 
         // 更新服务端水泡状态: 滑行期间暂停倒计时, 到点后由 BattleSimulation.advanceBombs 续 2s 再引爆；
-        // 直线滑行踢泡 (kind in 4..7) 若途经固定钉子格，截断落点至首个钉子格并按比例缩放耗时（对齐 CA.exe sub_459C69）。
+        // 直线滑行踢泡 (kind in 4..7)：
+        //   1) 若途经固定钉子格，截断落点至首个钉子格并按比例缩放耗时（对齐 CA.exe sub_459C69）；
+        //   2) 否则若落点前方紧邻钉柱（PinPillar）带钉面，在落点（柱前一格）到期立即引爆（对齐 CA.exe sub_560935）。
         var simToRow = toX
         var simToCol = toY
         var simDurationMs = moveDuration.toLong()
+        var landingFuseMsOverride = -1L
+        var detonatesOnPinPillar = false
         if (kind in 4..7) {
             val hitPacked = sim.board.findFirstPinTileOnRay(fromX, fromY, toX, toY)
             if (hitPacked >= 0) {
@@ -967,6 +972,11 @@ class BattleSession(
                 simToRow = pinRow
                 simToCol = pinCol
                 simDurationMs = moveDuration.toLong().coerceAtLeast(0L) * hitSteps / totalSteps
+            } else if ((toX != fromX || toY != fromY) && sim.board.isPinPillarAhead(toX, toY, kind - 4)) {
+                simDurationMs = (BattleSimulation.estimateClientBombSlideMs(fromX, fromY, toX, toY) +
+                    LAUNCHED_BOMB_PIN_FALLBACK_MARGIN_MS).coerceAtLeast(SimConfig.CLIENT_TICK_MS)
+                landingFuseMsOverride = 0L
+                detonatesOnPinPillar = true
             }
         }
         // 服务端水泡已过期或已被提前移除（如飞镖延时引爆期间）时不得广播 op 141，
@@ -977,6 +987,8 @@ class BattleSession(
                 toCol = simToCol,
                 moveDurationMs = simDurationMs,
                 nowMs = now,
+                landingFuseMsOverride = landingFuseMsOverride,
+                detonatesOnPinPillar = detonatesOnPinPillar,
             )
         ) {
             return false
@@ -1623,10 +1635,10 @@ class BattleSession(
         return true
     }
 
-    /** 返回指定水泡当前是否仍处于待落地激活状态（由 [BattleSimulation] 按 `activateAtMs` 推进；命中钉子格截停的泡不发 `state=1`）。 */
+    /** 返回指定水泡当前是否仍处于待落地激活状态（由 [BattleSimulation] 按 `activateAtMs` 推进；命中钉子格或钉柱的泡不另排激活）。 */
     fun launchedBombActivationPending(bombId: Int): Boolean {
         val bomb = sim.findBombById(bombId) ?: return false
-        return bomb.activateAtMs > 0L && !sim.board.isPinTileAt(bomb.gridRow, bomb.gridCol)
+        return bomb.activateAtMs > 0L && !bomb.detonatesOnPinPillar && !sim.board.isPinTileAt(bomb.gridRow, bomb.gridCol)
     }
 
     /**
@@ -1642,6 +1654,7 @@ class BattleSession(
         landingCol: Int,
         power: Int = 1,
         clientToken: Int? = null,
+        launchDirIndex: Int = -1,
     ): Int {
         assertInEventLoop()
         if (isDestroyed) return -1
@@ -1663,6 +1676,7 @@ class BattleSession(
             totalFuseMs = config.sim.bombFuseMs,
             activationDelayMs = config.sim.launchedBombActivationDelayMs,
             pinFallbackMarginMs = if (isServerBot) 0L else LAUNCHED_BOMB_PIN_FALLBACK_MARGIN_MS,
+            launchDirIndex = launchDirIndex,
         )
         if (registered == null) {
             Logger.warn("[BattleSession] addLaunchedBomb 失败: 仿真内核水泡池已满 (count=${sim.activeBombCount}) id=$id")

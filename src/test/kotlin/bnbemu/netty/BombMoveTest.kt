@@ -246,6 +246,36 @@ class BombMoveTest {
         assertTrue(activeBattle.sim.board.isCellOnFlame(3, 4, t0 + 400L))
     }
 
+    @Test
+    fun testSlideKickIntoPinPillarDetonatesAtFrontCellOnCamp05() {
+        room.mapId = MapCatalog.refByName("Camp05")!!.mapId
+        val activeBattle = room.startGame()
+        // Camp05 (3,0) 为 Tile16_Static/PinPillar04（右面有钉），(3,1)/(3,2) 为空地
+        assertEquals(bnbemu.data.TileDirMask.BIT_RIGHT, activeBattle.sim.board.pinPillarMaskAt(3, 0))
+        activeBattle.addBomb(slotId = 0, gridX = 3, gridY = 2, bombId = 25, broadcastInitialState = false)
+
+        // 向左踢泡 (kind=4 -> dir=0 LEFT)：(3,2) -> (3,1)，落点紧邻 (3,0) 右面钉柱
+        assertTrue(activeBattle.onBombMove(0, 4, 25, 3, 2, 3, 1, 1000))
+
+        val bomb = activeBattle.getBomb(25)
+        assertNotNull(bomb)
+        bomb!!
+        assertEquals(3, bomb.gridRow)
+        assertEquals(1, bomb.gridCol)
+        assertTrue(bomb.isMoving)
+        assertEquals(0L, bomb.landingFuseMs)
+        assertTrue(bomb.detonatesOnPinPillar)
+
+        val expectedMs = bnbemu.server.sim.BattleSimulation.estimateClientBombSlideMs(3, 2, 3, 1) +
+            BattleSession.LAUNCHED_BOMB_PIN_FALLBACK_MARGIN_MS
+        val t0 = activeBattle.sim.nowMs
+        activeBattle.sim.advanceBombsAt(t0 + expectedMs - 1L)
+        assertNotNull(activeBattle.getBomb(25))
+        activeBattle.sim.advanceBombsAt(t0 + expectedMs)
+        assertNull(activeBattle.getBomb(25), "滑到钉柱前一格 (3,1) 到点后必须立即引爆")
+        assertTrue(activeBattle.sim.board.isCellOnFlame(3, 1, t0 + expectedMs))
+    }
+
     private fun encodePacket(pkt: PKT): ByteArray {
         val buf = Unpooled.buffer()
         pkt.encode(SendPacketBase(buf))

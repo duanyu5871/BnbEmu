@@ -59,6 +59,8 @@ data class InitialCellTile(
     val durability: Int = 0,
     val blockTileId: Int = -1,
     val isPinTile: Boolean = false,
+    /** 静态钉柱（PinPillar）带钉朝向 4-bit 掩码（[TileDirMask]；`NONE` 表示非钉柱）。 */
+    val pinPillarMask: Int = TileDirMask.NONE,
     val groundTileId: Int = -1,
     val isBlockAnchor: Boolean = true,
     /** 仅对 [TileKind.PASSABLE_HIDE] 有效：水柱穿过该格时是否直接烧毁消失（草丛/植物为 true，帐篷/冰屋为 false）。 */
@@ -82,6 +84,7 @@ data class InitialCellTile(
             durability = 0,
             blockTileId = -1,
             isPinTile = false,
+            pinPillarMask = TileDirMask.NONE,
             groundTileId = -1,
             isBlockAnchor = true,
             passDestroyable = false,
@@ -297,6 +300,7 @@ data class MapTemplate(
                                                 kind = TileKind.WALL,
                                                 durability = 0,
                                                 blockTileId = blockTileId,
+                                                pinPillarMask = spec.pinPillarMask,
                                                 isBlockAnchor = (er == row && ec == col),
                                             )
                                         }
@@ -306,6 +310,7 @@ data class MapTemplate(
                                         kind = spec.kind,
                                         durability = if (spec.kind.destructible) spec.durability else 0,
                                         blockTileId = blockTileId,
+                                        pinPillarMask = spec.pinPillarMask,
                                         passDestroyable = spec.passDestroyable,
                                         passHidesOccupants = spec.passHidesOccupants,
                                         passMoveMask = spec.passMoveMask,

@@ -94,6 +94,7 @@ val SetBomberEventReq = PKTHandler { c ->
             landingCol = landingGridY,
             power = power,
             clientToken = bombToken,
+            launchDirIndex = if (hasLandingData) launchDirection else -1,
         )
     } else {
         battle.addBomb(

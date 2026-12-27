@@ -665,14 +665,17 @@ class BattleSimulation(
             if (b.isMoving) {
                 b.isMoving = false
                 b.expireAtMs = if (b.isRemote) Long.MAX_VALUE else nowMs + b.landingFuseMs
-                val hitPin = board.isPinTileAt(b.gridRow, b.gridCol)
-                val immediateDetonate = b.landingFuseMs == 0L || hitPin
+                val hitPinTile = board.isPinTileAt(b.gridRow, b.gridCol)
+                val hitPinPillar = b.detonatesOnPinPillar
+                val immediateDetonate = b.landingFuseMs == 0L || hitPinTile || hitPinPillar
                 if (immediateDetonate) {
                     // 命中固定钉子格截停引爆的泡在客户端走本地钉子触发（+192 自动补偿激活），
                     // 不能向客户端发 state=1（sub_534B18 会把水泡瞬移回未截断的远端墙前落点再引爆）。
+                    // 命中钉柱（PinPillar）的泡落点即柱前一格，补发 state=1 不会错位瞬移，且可避免
+                    // 服务端早于客户端到达时 state=0 因 +192==0 被静默忽略。
                     b.activateAtMs = 0L
                     b.state = 1
-                    if (!hitPin) {
+                    if (!hitPinTile) {
                         sink?.onBombStateChanged(b.id, b.ownerSlotId, 1)
                     }
                     chainTail = enqueueBombForDetonation(i, chainTail, sink)
@@ -1563,7 +1566,15 @@ class BattleSimulation(
         val farRow = farPacked ushr 16
         val farCol = farPacked and 0xFFFF
         if (farRow == originRow && farCol == originCol) {
-            return placeBotBomb(slotId, originRow, originCol, s.stats.effectiveBombPower, sink)
+            val bombId = placeBotBomb(slotId, originRow, originCol, s.stats.effectiveBombPower, sink)
+            if (bombId >= 0 && board.isPinPillarAhead(originRow, originCol, effDir.dirIndex)) {
+                findBombById(bombId)?.let { b ->
+                    b.expireAtMs = nowMs
+                    b.detonatesOnPinPillar = true
+                    invalidateDangerCache()
+                }
+            }
+            return bombId
         }
 
         if (hasActiveBombAt(originRow, originCol)) return -1
@@ -1604,10 +1615,12 @@ class BattleSimulation(
         val landingRow = farPacked ushr 16
         val landingCol = farPacked and 0xFFFF
         if (landingRow == originRow && landingCol == originCol) {
-            // 驻留期间前方格被阻挡：退回炮口格作为普通静止水泡
+            // 驻留期间前方格被阻挡：退回炮口格；若前方紧邻钉柱带钉面则立即贴柱引爆（对齐 CA.exe 0x46E0xx）
+            val hitPillar = board.isPinPillarAhead(originRow, originCol, launchDir.dirIndex)
             b.isSpecial = false
             b.isMoving = false
-            b.expireAtMs = nowMs + config.bombFuseMs
+            b.detonatesOnPinPillar = hitPillar
+            b.expireAtMs = if (hitPillar) nowMs else nowMs + config.bombFuseMs
             invalidateDangerCache()
             sink?.onBombPlaced(slotId, bombId, originRow, originCol, power)
             return
@@ -1625,6 +1638,7 @@ class BattleSimulation(
             totalFuseMs = config.bombFuseMs,
             flightDurationMs = flightMs,
             activationDelayMs = activationDelayMs,
+            launchDirIndex = launchDir.dirIndex,
         )
         sink?.onBombLaunched(
             slotId = slotId,
@@ -1716,7 +1730,7 @@ class BattleSimulation(
         val farPacked = traceBombSlideEnd(bombRow, bombCol, dir)
         val farRow = farPacked ushr 16
         val farCol = farPacked and 0xFFFF
-        if (farRow == bombRow && farCol == bombCol) return false
+        if (farRow == bombRow && farCol == bombCol && !board.isPinPillarAhead(bombRow, bombCol, dir.dirIndex)) return false
 
         // 已经针对同一颗水泡锁存了待踢计时：保持原有倒计时不重置
         if (slot.pendingKickBombId == b.id &&
@@ -1772,13 +1786,22 @@ class BattleSimulation(
         val farPacked = traceBombSlideEnd(bombRow, bombCol, dir)
         val farRow = farPacked ushr 16
         val farCol = farPacked and 0xFFFF
-        if (farRow == bombRow && farCol == bombCol) return -1
+        if (farRow == bombRow && farCol == bombCol) {
+            // 贴柱 0 格踢泡：若踢击方向紧邻钉柱带钉面，对齐 CA.exe sub_54CCBC (op 108 delayMs=300) 原地延时引爆（不发 op 141）
+            if (!board.isPinPillarAhead(bombRow, bombCol, dir.dirIndex)) return -1
+            b.detonatesOnPinPillar = true
+            b.landingFuseMs = 0L
+            b.expireAtMs = minOf(b.expireAtMs, nowMs + SimConfig.PIN_PILLAR_POINT_BLANK_KICK_MS)
+            invalidateDangerCache()
+            return b.id
+        }
 
         val hitPacked = board.findFirstPinTileOnRay(bombRow, bombCol, farRow, farCol)
         val simToRow: Int
         val simToCol: Int
         val slideMs: Long
-        val hitPin: Boolean
+        val hitGroundPin: Boolean
+        val hitPinPillar: Boolean
         if (hitPacked >= 0) {
             val pinRow = hitPacked ushr 16
             val pinCol = hitPacked and 0xFFFF
@@ -1792,21 +1815,29 @@ class BattleSimulation(
                 pinRow = pinRow,
                 pinCol = pinCol,
             ).coerceAtLeast(SimConfig.CLIENT_TICK_MS)
-            hitPin = true
+            hitGroundPin = true
+            hitPinPillar = false
         } else {
             simToRow = farRow
             simToCol = farCol
             slideMs = estimateClientBombSlideMs(bombRow, bombCol, farRow, farCol)
                 .coerceAtLeast(SimConfig.CLIENT_TICK_MS)
-            hitPin = false
+            hitGroundPin = false
+            hitPinPillar = board.isPinPillarAhead(farRow, farCol, dir.dirIndex)
         }
 
         val bombId = b.id
-        if (!moveBomb(bombId = bombId, toRow = simToRow, toCol = simToCol, moveDurationMs = slideMs, nowMs = nowMs)) {
+        if (!moveBomb(
+                bombId = bombId,
+                toRow = simToRow,
+                toCol = simToCol,
+                moveDurationMs = slideMs,
+                nowMs = nowMs,
+                landingFuseMsOverride = if (hitGroundPin || hitPinPillar) 0L else -1L,
+                detonatesOnPinPillar = hitPinPillar,
+            )
+        ) {
             return -1
-        }
-        if (hitPin) {
-            b.landingFuseMs = 0L
         }
         sink?.onBombKicked(
             slotId = slot.slotId,
@@ -1904,6 +1935,7 @@ class BattleSimulation(
         totalFuseMs: Long = config.bombFuseMs,
         activationDelayMs: Long = config.launchedBombActivationDelayMs,
         pinFallbackMarginMs: Long = 0L,
+        launchDirIndex: Int = -1,
     ): SimBomb? {
         val b = registerBomb(
             bombId = bombId,
@@ -1925,12 +1957,14 @@ class BattleSimulation(
             totalFuseMs = totalFuseMs,
             activationDelayMs = activationDelayMs,
             pinFallbackMarginMs = pinFallbackMarginMs,
+            launchDirIndex = launchDirIndex,
         )
     }
 
     /**
      * 将一颗已入池的水泡按 `(originRow, originCol) -> (landingRow, landingCol)` 结算发射落点、飞行时长与落点引信：
      * - 途经固定钉子格时截断至首个钉子格并置 `landingFuseMs = 0L`（撞钉即爆）；
+     * - 未途经地面钉子但落点前方紧邻钉柱（PinPillar）带钉面时，在落点（柱前一格）落地即爆；
      * - 否则移至目标落点、按 `(totalFuseMs - flightMs).coerceAtLeast(0L)` 续命落地引信，
      *   并将 `activateAtMs` 置为 `nowMs + maxOf(flightMs, activationDelayMs)`，到点由 [advanceBombs] 统一激活。
      */
@@ -1944,6 +1978,7 @@ class BattleSimulation(
         activationDelayMs: Long,
         flightDurationMs: Long = activationDelayMs,
         pinFallbackMarginMs: Long = 0L,
+        launchDirIndex: Int = -1,
     ): SimBomb {
         val effTotalFuseMs = totalFuseMs.coerceAtLeast(0L)
         val effActivationDelayMs = activationDelayMs.coerceAtLeast(0L)
@@ -1959,20 +1994,70 @@ class BattleSimulation(
                 pinRow = pinRow,
                 pinCol = pinCol,
             ) + pinFallbackMarginMs.coerceAtLeast(0L)).coerceAtLeast(SimConfig.CLIENT_TICK_MS)
-            moveBomb(bombId = b.id, toRow = pinRow, toCol = pinCol, moveDurationMs = travelMs, nowMs = nowMs)
-            b.landingFuseMs = 0L
+            moveBomb(
+                bombId = b.id,
+                toRow = pinRow,
+                toCol = pinCol,
+                moveDurationMs = travelMs,
+                nowMs = nowMs,
+                landingFuseMsOverride = 0L,
+                detonatesOnPinPillar = false,
+            )
+            b.isSpecial = true
+            b.activateAtMs = nowMs + travelMs
+            return b
+        }
+        val effDir = inferOrthogonalDirIndex(originRow, originCol, landingRow, landingCol, launchDirIndex)
+        if (effDir in 0..3 && board.isPinPillarAhead(landingRow, landingCol, effDir)) {
+            val travelMs = (estimateClientBombSlideMs(originRow, originCol, landingRow, landingCol) +
+                pinFallbackMarginMs.coerceAtLeast(0L)).coerceAtLeast(SimConfig.CLIENT_TICK_MS)
+            moveBomb(
+                bombId = b.id,
+                toRow = landingRow,
+                toCol = landingCol,
+                moveDurationMs = travelMs,
+                nowMs = nowMs,
+                landingFuseMsOverride = 0L,
+                detonatesOnPinPillar = true,
+            )
             b.isSpecial = true
             b.activateAtMs = nowMs + travelMs
             return b
         }
         val flightMs = flightDurationMs.coerceAtLeast(0L)
         val remainingLandingFuseMs = (effTotalFuseMs - flightMs).coerceAtLeast(0L)
-        moveBomb(bombId = b.id, toRow = landingRow, toCol = landingCol, moveDurationMs = flightMs, nowMs = nowMs)
-        b.landingFuseMs = remainingLandingFuseMs
+        moveBomb(
+            bombId = b.id,
+            toRow = landingRow,
+            toCol = landingCol,
+            moveDurationMs = flightMs,
+            nowMs = nowMs,
+            landingFuseMsOverride = remainingLandingFuseMs,
+            detonatesOnPinPillar = false,
+        )
         b.isSpecial = true
         val effActivateDelay = maxOf(flightMs, effActivationDelayMs)
         b.activateAtMs = if (effActivateDelay > 0L) nowMs + effActivateDelay else 0L
         return b
+    }
+
+    private fun inferOrthogonalDirIndex(
+        fromRow: Int,
+        fromCol: Int,
+        toRow: Int,
+        toCol: Int,
+        fallbackDirIndex: Int,
+    ): Int {
+        val dr = toRow - fromRow
+        val dc = toCol - fromCol
+        return when {
+            dr == 0 && dc < 0 -> 0 // LEFT
+            dr < 0 && dc == 0 -> 1 // UP
+            dr == 0 && dc > 0 -> 2 // RIGHT
+            dr > 0 && dc == 0 -> 3 // DOWN
+            fallbackDirIndex in 0..3 -> fallbackDirIndex
+            else -> -1
+        }
     }
 
     /** 通用放泡登记（供在线真人/脚本/怪物水泡共用）。 */
@@ -2054,6 +2139,7 @@ class BattleSimulation(
         b.isMoving = isMoving
         b.isRemote = isRemote
         b.isSpecial = isSpecial
+        b.detonatesOnPinPillar = false
         b.state = -1
         b.clearPendingLaunch()
         b.activateAtMs = 0L
@@ -2098,6 +2184,8 @@ class BattleSimulation(
         toCol: Int,
         moveDurationMs: Long,
         nowMs: Long = this.nowMs,
+        landingFuseMsOverride: Long = -1L,
+        detonatesOnPinPillar: Boolean = false,
     ): Boolean {
         for (i in 0 until activeBombCount) {
             val b = bombPool[i]
@@ -2113,6 +2201,10 @@ class BattleSimulation(
                 b.gridRow = toRow
                 b.gridCol = toCol
                 b.isMoving = true
+                b.detonatesOnPinPillar = detonatesOnPinPillar
+                if (landingFuseMsOverride >= 0L) {
+                    b.landingFuseMs = landingFuseMsOverride
+                }
                 b.state = -1
                 b.expireAtMs = nowMs + moveDurationMs.coerceIn(0L, 10_000L)
                 if (board.inBounds(toRow, toCol)) {
@@ -2570,6 +2662,8 @@ class BattleSimulation(
         override fun tileHpAt(row: Int, col: Int): Int = board.tileHpAt(row, col)
 
         override fun isPinTileAt(row: Int, col: Int): Boolean = board.isPinTileAt(row, col)
+
+        override fun pinPillarMaskAt(row: Int, col: Int): Int = board.pinPillarMaskAt(row, col)
 
         override fun boxSlideRemainingMsAt(row: Int, col: Int): Int =
             board.boxSlideRemainingMsAt(row, col, this@BattleSimulation.nowMs)

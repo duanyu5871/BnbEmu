@@ -109,6 +109,9 @@ interface BattleObservationView {
     /** 该格地面是否为固定钉子/地刺（放泡/落泡其上立即引爆，角色可正常行走）。 */
     fun isPinTileAt(row: Int, col: Int): Boolean = false
 
+    /** 静态钉柱（PinPillar）4-bit 带钉朝向掩码（[TileDirMask]；`NONE` 表示非钉柱）。 */
+    fun pinPillarMaskAt(row: Int, col: Int): Int = TileDirMask.NONE
+
     fun isCellBlocked(row: Int, col: Int): Boolean =
         !inBounds(row, col) || !tileKindAt(row, col).walkable
 

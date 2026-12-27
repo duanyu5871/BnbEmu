@@ -3,6 +3,7 @@ package bnbemu.sim
 import bnbemu.data.BattleAttrCatalog
 import bnbemu.data.InitialCellTile
 import bnbemu.data.MapCatalog
+import bnbemu.data.TileDirMask
 import bnbemu.data.TileKind
 import bnbemu.server.BattleConfig
 import bnbemu.server.PrecomputedItemEntry
@@ -15,6 +16,7 @@ import bnbemu.server.sim.SimDeathDropEntry
 import bnbemu.server.sim.SimMatchOutcome
 import bnbemu.server.sim.SimMetricsSink
 import bnbemu.server.sim.SimPhase
+import bnbemu.server.sim.SimSlideResult
 import bnbemu.server.sim.SimSlotSpec
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -2841,5 +2843,282 @@ class BattleSimulationTest {
         assertFalse(runStaticTouch(dx = 25, dy = 25), "斜向 (25,25) 交集面积 225 < 400，不得触发击杀")
         assertFalse(runStaticTouch(dx = 21, dy = 21), "斜向 (21,21) 交集面积 361 < 400，不得触发击杀")
         assertTrue(runStaticTouch(dx = 20, dy = 20), "斜向 (20,20) 交集面积 400 >= 400，应触发击杀")
+    }
+
+    @Test
+    fun `pin pillar all 5 variants detonate kicked bombs in front cell immediately while direct placement stays safe`() {
+        val cases = listOf(
+            Triple(TileDirMask.BIT_LEFT, BotMoveDirection.RIGHT, Pair(3 to 1, 3 to 3)),   // 柱 (3,4)，踢到 (3,3)
+            Triple(TileDirMask.BIT_RIGHT, BotMoveDirection.LEFT, Pair(3 to 7, 3 to 5)),   // 柱 (3,4)，踢到 (3,5)
+            Triple(TileDirMask.BIT_UP, BotMoveDirection.DOWN, Pair(1 to 4, 2 to 4)),      // 柱 (3,4)，踢到 (2,4)
+            Triple(TileDirMask.BIT_DOWN, BotMoveDirection.UP, Pair(5 to 4, 4 to 4)),      // 柱 (3,4)，踢到 (4,4)
+        )
+
+        // 1) 四种单向钉柱 + 四面钉柱：从带钉面踢过去在柱前一格落地瞬间爆炸，从无钉面踢过去正常续命 2s，直接放柱前格没事
+        for ((mask, hitDir, coords) in cases) {
+            val (bombStart, frontCell) = coords
+            val grid = openGrid(9, 7) { g ->
+                g[3 * 9 + 4] = InitialCellTile(TileKind.WALL, pinPillarMask = mask)
+            }
+            val sim = BattleSimulation(
+                width = 9,
+                height = 7,
+                config = SimConfig(enableAutoOutcome = false, bombFuseMs = 2_800L, defaultLandingFuseMs = 2_000L),
+            )
+            // 把踢泡者放在水泡后方一格
+            val kickerRow = bombStart.first - hitDir.dy
+            val kickerCol = bombStart.second - hitDir.dx
+            val kickerX = kickerCol.coerceIn(0, 8) * 40
+            val kickerY = kickerRow.coerceIn(0, 6) * 40 + 39
+            // 对面（无钉面）用于校验非带钉侧不早爆
+            val oppositeDir = when (hitDir) {
+                BotMoveDirection.RIGHT -> BotMoveDirection.LEFT
+                BotMoveDirection.LEFT -> BotMoveDirection.RIGHT
+                BotMoveDirection.DOWN -> BotMoveDirection.UP
+                else -> BotMoveDirection.DOWN
+            }
+            val backBombRow = 3 - oppositeDir.dy * 2
+            val backBombCol = 4 - oppositeDir.dx * 2
+            val backFrontRow = 3 - oppositeDir.dy
+            val backFrontCol = 4 - oppositeDir.dx
+
+            sim.reset(
+                initialTiles = grid,
+                slotSpecs = listOf(
+                    SimSlotSpec(slotId = 0, teamId = 0, spawnPosX = kickerX, spawnPosY = kickerY),
+                    SimSlotSpec(
+                        slotId = 1,
+                        teamId = 1,
+                        spawnPosX = (backBombCol - oppositeDir.dx).coerceIn(0, 8) * 40,
+                        spawnPosY = (backBombRow - oppositeDir.dy).coerceIn(0, 6) * 40 + 39,
+                    ),
+                ),
+            )
+            sim.applyItemToSlot(0, 3) // canKick
+            sim.applyItemToSlot(1, 3) // canKick
+
+            // 1A) 直接在柱前一格放泡：没事，不提前爆炸，需等满 2800ms
+            val directId = sim.registerBomb(bombId = 2001, ownerSlotId = 0, row = frontCell.first, col = frontCell.second, power = 1)!!.id
+            sim.advanceBombsAt(2_799L)
+            assertNotNull(sim.findBombById(directId), "mask=$mask 直接放在柱前一格不得提前爆炸")
+            sim.advanceBombsAt(2_800L)
+            assertNull(sim.findBombById(directId), "mask=$mask 直接放在柱前一格应按正常 2800ms 引信引爆")
+
+            // 1B) 水泡被踢到带钉面柱前一格：到达瞬间爆炸（无需等 2s 落地引信）
+            val baseNow = sim.nowMs
+            val exploded = mutableListOf<Pair<Int, Int>>()
+            val sink = object : BattleEventSink {
+                override fun onBombExploded(bombId: Int, ownerSlotId: Int, row: Int, col: Int, power: Int) {
+                    exploded += row to col
+                }
+            }
+            val bKick = sim.registerBomb(
+                bombId = 2002,
+                ownerSlotId = 0,
+                row = bombStart.first,
+                col = bombStart.second,
+                power = 2,
+                isRemote = true, // 即使遥控泡撞钉柱也必须瞬爆
+            )!!
+            // 确保角色位于水泡紧邻后方
+            sim.slots[0].posX = (bombStart.second - hitDir.dx) * 40
+            sim.slots[0].posY = (bombStart.first - hitDir.dy) * 40 + 39
+            assertEquals(bKick.id, sim.tryKickBomb(0, hitDir, sink))
+            val moving = sim.findBombById(bKick.id)!!
+            assertEquals(frontCell.first, moving.gridRow)
+            assertEquals(frontCell.second, moving.gridCol)
+            assertEquals(0L, moving.landingFuseMs)
+            assertTrue(moving.detonatesOnPinPillar)
+            val expectedSlideMs = BattleSimulation.estimateClientBombSlideMs(
+                bombStart.first, bombStart.second, frontCell.first, frontCell.second,
+            )
+            sim.advanceBombsAt(baseNow + expectedSlideMs - 1L, sink)
+            assertNotNull(sim.findBombById(bKick.id), "滑行尚未到达柱前一格前不得提前爆炸")
+            sim.advanceBombsAt(baseNow + expectedSlideMs, sink)
+            assertNull(sim.findBombById(bKick.id), "mask=$mask 水泡踢到柱前一格时必须瞬间爆炸")
+            assertEquals(listOf(frontCell), exploded, "爆炸中心必须在柱前一格 $frontCell")
+            assertFalse(sim.board.isCellOnFlame(3, 4, baseNow + expectedSlideMs), "钉柱本体是不可破墙，火焰不得穿透柱体")
+
+            // 1C) 从无钉面踢撞同一单向钉柱：停在无钉面柱前一格，正常续命 2000ms，不瞬爆
+            val nonHitNow = sim.nowMs
+            val backBomb = sim.registerBomb(bombId = 2003, ownerSlotId = 1, row = backBombRow, col = backBombCol, power = 1)!!
+            sim.slots[1].posX = (backBombCol - oppositeDir.dx) * 40
+            sim.slots[1].posY = (backBombRow - oppositeDir.dy) * 40 + 39
+            assertEquals(backBomb.id, sim.tryKickBomb(1, oppositeDir))
+            val nonHitMoving = sim.findBombById(backBomb.id)!!
+            assertEquals(backFrontRow, nonHitMoving.gridRow)
+            assertEquals(backFrontCol, nonHitMoving.gridCol)
+            assertFalse(nonHitMoving.detonatesOnPinPillar)
+            assertEquals(2_000L, nonHitMoving.landingFuseMs)
+            val nonHitSlideMs = BattleSimulation.estimateClientBombSlideMs(
+                backBombRow, backBombCol, backFrontRow, backFrontCol,
+            )
+            sim.advanceBombsAt(nonHitNow + nonHitSlideMs)
+            assertNotNull(sim.findBombById(backBomb.id), "mask=$mask 撞到无钉面落地瞬间不得爆炸")
+            sim.advanceBombsAt(nonHitNow + nonHitSlideMs + 1_999L)
+            assertNotNull(sim.findBombById(backBomb.id), "mask=$mask 撞到无钉面不得瞬间爆炸，需续命 2s")
+            sim.advanceBombsAt(nonHitNow + nonHitSlideMs + 2_000L)
+            assertNull(sim.findBombById(backBomb.id))
+        }
+
+        // 2) 四面均有钉（TileDirMask.ALL）：四方向踢撞柱前一格均瞬间爆炸，且直接放柱前格仍安全
+        val allGrid = openGrid(9, 7) { g ->
+            g[3 * 9 + 4] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.ALL)
+        }
+        for ((_, hitDir, coords) in cases) {
+            val (bombStart, frontCell) = coords
+            val sim = BattleSimulation(width = 9, height = 7, config = SimConfig(enableAutoOutcome = false))
+            sim.reset(
+                initialTiles = allGrid,
+                slotSpecs = listOf(
+                    SimSlotSpec(
+                        slotId = 0,
+                        teamId = 0,
+                        spawnPosX = (bombStart.second - hitDir.dx).coerceIn(0, 8) * 40,
+                        spawnPosY = (bombStart.first - hitDir.dy).coerceIn(0, 6) * 40 + 39,
+                    ),
+                ),
+            )
+            sim.applyItemToSlot(0, 3)
+            // 直接放在柱前格不早爆
+            val stationary = sim.registerBomb(bombId = 3001, ownerSlotId = 0, row = frontCell.first, col = frontCell.second)!!.id
+            sim.advanceBombsAt(1_000L)
+            assertNotNull(sim.findBombById(stationary), "四面钉柱前直接放泡不得早爆")
+            sim.removeBombByIdOrCell(stationary, frontCell.first, frontCell.second)
+
+            // 踢撞四面钉柱：落地瞬间爆炸
+            val kickedId = sim.registerBomb(bombId = 3002, ownerSlotId = 0, row = bombStart.first, col = bombStart.second)!!.id
+            sim.slots[0].posX = (bombStart.second - hitDir.dx) * 40
+            sim.slots[0].posY = (bombStart.first - hitDir.dy) * 40 + 39
+            assertEquals(kickedId, sim.tryKickBomb(0, hitDir))
+            val b = sim.findBombById(kickedId)!!
+            assertEquals(frontCell.first, b.gridRow)
+            assertEquals(frontCell.second, b.gridCol)
+            assertTrue(b.detonatesOnPinPillar)
+            sim.advanceBombsAt(b.expireAtMs)
+            assertNull(sim.findBombById(kickedId), "四面钉柱 dir=$hitDir 踢到柱前格必须瞬间爆炸")
+            assertTrue(sim.board.isCellOnFlame(frontCell.first, frontCell.second, sim.nowMs))
+        }
+    }
+
+    @Test
+    fun `pin pillar supports point-blank kick, tank launch, parallel pass-by and obstacle blocking`() {
+        val grid = openGrid(9, 7) { g ->
+            // (3,5) 左面有钉的钉柱；(1,5) 下面有钉的钉柱；(5,5) 左面有钉但前方 (5,4) 有普通箱子挡住
+            g[3 * 9 + 5] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_LEFT)
+            g[1 * 9 + 5] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_DOWN)
+            g[5 * 9 + 5] = InitialCellTile(TileKind.WALL, pinPillarMask = TileDirMask.BIT_LEFT)
+            g[5 * 9 + 4] = InitialCellTile(TileKind.BOX, durability = 1)
+        }
+        val sim = BattleSimulation(
+            width = 9,
+            height = 7,
+            config = SimConfig(enableAutoOutcome = false, bombFuseMs = 2_800L, defaultLandingFuseMs = 2_000L),
+        )
+        sim.reset(
+            initialTiles = grid,
+            slotSpecs = listOf(
+                SimSlotSpec(slotId = 0, teamId = 0, spawnPosX = 120, spawnPosY = 159), // (3,3)
+                SimSlotSpec(slotId = 1, teamId = 1, spawnPosX = 40, spawnPosY = 159),  // (3,1)
+            ),
+        )
+        sim.applyItemToSlot(0, 3) // canKick
+
+        // 1) 贴柱 0 格踢泡：水泡停在 (3,4)，朝右踢进 (3,5) 左面钉柱 -> 不发 op141 滑行，300ms 原地引爆
+        val kickedEvents = mutableListOf<Int>()
+        val exploded = mutableListOf<Pair<Int, Int>>()
+        val sink = object : BattleEventSink {
+            override fun onBombKicked(
+                slotId: Int, bombId: Int, fromRow: Int, fromCol: Int,
+                toRow: Int, toCol: Int, dirIndex: Int, moveDurationMs: Long,
+            ) {
+                kickedEvents += bombId
+            }
+
+            override fun onBombExploded(bombId: Int, ownerSlotId: Int, row: Int, col: Int, power: Int) {
+                exploded += row to col
+            }
+        }
+        val pbId = sim.registerBomb(bombId = 4001, ownerSlotId = 0, row = 3, col = 4, power = 1)!!.id
+        assertEquals(pbId, sim.tryKickBomb(0, BotMoveDirection.RIGHT, sink))
+        assertTrue(kickedEvents.isEmpty(), "贴柱 0 格踢泡对齐 CA.exe sub_54CCBC 不走 op141 滑行")
+        sim.advanceBombsAt(SimConfig.PIN_PILLAR_POINT_BLANK_KICK_MS - 1L, sink)
+        assertNotNull(sim.findBombById(pbId))
+        sim.advanceBombsAt(SimConfig.PIN_PILLAR_POINT_BLANK_KICK_MS, sink)
+        assertNull(sim.findBombById(pbId))
+        assertEquals(listOf(3 to 4), exploded)
+
+        // 2) 平行擦过下方有钉的 (1,5)：水泡沿第 2 行向右滑行 (2,2)->(2,8) 擦过 (2,5)，不得爆炸
+        val parNow = sim.nowMs
+        sim.slots[0].posX = 40
+        sim.slots[0].posY = 2 * 40 + 39 // (2,1)
+        val parId = sim.registerBomb(bombId = 4002, ownerSlotId = 0, row = 2, col = 2, power = 1)!!.id
+        assertEquals(parId, sim.tryKickBomb(0, BotMoveDirection.RIGHT))
+        val parBomb = sim.findBombById(parId)!!
+        assertEquals(2, parBomb.gridRow)
+        assertEquals(8, parBomb.gridCol)
+        assertFalse(parBomb.detonatesOnPinPillar)
+        assertEquals(2_000L, parBomb.landingFuseMs)
+        sim.advanceBombsAt(parBomb.expireAtMs)
+        assertNotNull(sim.findBombById(parId), "平行擦过钉柱不得触发爆炸")
+        sim.removeBombByIdOrCell(parId, 2, 8)
+
+        // 3) 柱前 (5,4) 有箱子阻挡：水泡向右踢停在 (5,3)，不接触 (5,5) 钉柱，不瞬爆
+        sim.slots[0].posX = 0
+        sim.slots[0].posY = 5 * 40 + 39 // (5,0)
+        val blkId = sim.registerBomb(bombId = 4003, ownerSlotId = 0, row = 5, col = 1, power = 1)!!.id
+        assertEquals(blkId, sim.tryKickBomb(0, BotMoveDirection.RIGHT))
+        val blkBomb = sim.findBombById(blkId)!!
+        assertEquals(5, blkBomb.gridRow)
+        assertEquals(3, blkBomb.gridCol)
+        assertFalse(blkBomb.detonatesOnPinPillar)
+        assertEquals(2_000L, blkBomb.landingFuseMs)
+        sim.removeBombByIdOrCell(blkId, 5, 3)
+
+        // 4) 坦克发射炮泡：从 (3,1) 向右射向 (3,5) 左面钉柱 -> 落点 (3,4) 到达即爆
+        sim.setRiding(1, riding = true, vehicleItemType = 36) // Tank
+        sim.slots[1].posX = 40
+        sim.slots[1].posY = 159 // (3,1)
+        exploded.clear()
+        val tankBombId = sim.tryLaunchTankBomb(1, BotMoveDirection.RIGHT, sink)
+        assertTrue(tankBombId >= 0)
+        sim.advanceBombsAt(sim.nowMs + sim.config.bombKickDelayMs, sink)
+        val launched = sim.findBombById(tankBombId)!!
+        assertEquals(3, launched.gridRow)
+        assertEquals(4, launched.gridCol)
+        assertEquals(0L, launched.landingFuseMs)
+        assertTrue(launched.detonatesOnPinPillar)
+        sim.advanceBombsAt(launched.expireAtMs, sink)
+        assertNull(sim.findBombById(tankBombId), "坦克炮泡命中钉柱带钉面必须落地即爆")
+        assertEquals(listOf(3 to 4), exploded)
+
+        // 5) 坦克贴柱 (3,4) 面向右方 (3,5) 钉柱开火 -> 当帧原地即爆
+        exploded.clear()
+        sim.slots[1].posX = 4 * 40
+        sim.slots[1].posY = 159 // (3,4)
+        sim.slots[1].gridRow = 3
+        sim.slots[1].gridCol = 4
+        val pbTankId = sim.tryLaunchTankBomb(1, BotMoveDirection.RIGHT, sink)
+        assertTrue(pbTankId >= 0)
+        val pbTankBomb = sim.findBombById(pbTankId)!!
+        assertEquals(sim.nowMs, pbTankBomb.expireAtMs)
+        sim.advanceBombsAt(sim.nowMs, sink)
+        assertNull(sim.findBombById(pbTankId), "坦克贴钉柱开火必须原地即爆")
+        assertEquals(listOf(3 to 4), exploded)
+
+        // 6) BotHazardModel 同步感知钉柱带钉面与无钉面
+        val hazard = bnbemu.server.bot.model.BotHazardModel()
+        val slideOut = SimSlideResult()
+        assertTrue(hazard.build(sim.observationView(0)))
+        hazard.resolveSlideAt(slideOut, fromRow = 3, fromCol = 1, dir = BotMoveDirection.RIGHT, timeMs = 0, excludeSlotId = 1)
+        assertEquals(3, slideOut.simRow)
+        assertEquals(4, slideOut.simCol)
+        assertTrue(slideOut.hitPin)
+        assertTrue(slideOut.hitPinPillar)
+        hazard.resolveSlideAt(slideOut, fromRow = 3, fromCol = 8, dir = BotMoveDirection.LEFT, timeMs = 0, excludeSlotId = 1)
+        assertEquals(3, slideOut.simRow)
+        assertEquals(6, slideOut.simCol)
+        assertFalse(slideOut.hitPin)
+        assertFalse(slideOut.hitPinPillar)
     }
 }

@@ -74,6 +74,30 @@ object TileDirMask {
         if (((raw ushr 24) and 0xFF) != 0) mask = mask or BIT_DOWN
         return mask
     }
+
+    /**
+     * 从 CA.exe `TileInfoList.bin` 静态块（`Data[0] == 1`）的 `Data[5]` 解析钉柱（PinPillar）4-bit **带钉朝向掩码**。
+     *
+     * CA.exe `sub_55C673(tileInfo, moveDir)` 按水泡移动方向 `(0=Left, 1=Up, 2=Right, 3=Down)` 直接索引 `Data[5]` 4 字节，
+     * 换算为柱体带钉面朝向（与 [TileDirMask] 各面位语义一致）：
+     * - byte 0（向左撞击）→ 右面有钉（[BIT_RIGHT]，如 `Pin pillar_right.bin`）
+     * - byte 1（向上撞击）→ 下面有钉（[BIT_DOWN]，如 `Pin pillar_down.bin`）
+     * - byte 2（向右撞击）→ 左面有钉（[BIT_LEFT]，如 `Pin pillar_left.bin`）
+     * - byte 3（向下撞击）→ 上面有钉（[BIT_UP]，如 `Pin pillar_up.bin`）
+     * - 四字节全 1 → 四面均有钉（[ALL]，如 `Pin pillar.bin`）
+     */
+    fun fromPackedPinPillarLE(raw: Int): Int {
+        var mask = 0
+        if ((raw and 0xFF) != 0) mask = mask or BIT_RIGHT
+        if (((raw ushr 8) and 0xFF) != 0) mask = mask or BIT_DOWN
+        if (((raw ushr 16) and 0xFF) != 0) mask = mask or BIT_LEFT
+        if (((raw ushr 24) and 0xFF) != 0) mask = mask or BIT_UP
+        return mask
+    }
+
+    /** 判定沿 [moveDirIndex] 方向移动的水泡撞上具有 [pinPillarMask] 带钉面掩码的钉柱时，是否命中其带钉面。 */
+    fun hitsPinPillarFace(pinPillarMask: Int, moveDirIndex: Int): Boolean =
+        allowsEnter(pinPillarMask, moveDirIndex)
 }
 
 /**
@@ -92,6 +116,12 @@ data class TileInfoSpec(
     val isMovable: Boolean = false,
     /** 是否为地面固定钉子/地刺（对齐 CA.exe `sub_55C6B0`：`Data[0]==0 && *(int16*)(Data+42) >= 10000`）。 */
     val isPinTile: Boolean = false,
+    /**
+     * 静态钉柱（PinPillar）带钉朝向 4-bit 掩码（[TileDirMask]；`NONE` 表示非钉柱，对齐 CA.exe `sub_55C673` / `sub_560935`）：
+     * - [TileDirMask.BIT_LEFT] / [TileDirMask.BIT_UP] / [TileDirMask.BIT_RIGHT] / [TileDirMask.BIT_DOWN]：单侧有钉（对应 `Pin pillar_left/up/right/down.bin`）；
+     * - [TileDirMask.ALL]：四侧均有钉（对应 `Pin pillar.bin`）。
+     */
+    val pinPillarMask: Int = TileDirMask.NONE,
     /**
      * 对齐 CA.exe `0x56647A` (`*(_DWORD *)(TileInfo + 20) == 0`)：
      * 仅对 [TileKind.PASSABLE_HIDE] 有效，`true` 表示水柱穿过该格时会直接烧毁/隐藏草丛（如 `Herb00/01`、`Plant*`），
@@ -155,13 +185,24 @@ object TileInfoCatalog {
                     // 对齐 CA.exe sub_55C6B0：Data[0]==0 且 *(int16*)(Data+42) >= 10000 为地面固定钉子
                     isPinTile = (f10 ushr 16).toShort() >= 10_000,
                 )
-                1 -> TileInfoSpec(
-                    name = name,
-                    rawType = 1,
-                    kind = TileKind.WALL,
-                    widthCells = f1.coerceIn(1, 16),
-                    heightCells = f2.coerceIn(1, 16),
-                )
+                1 -> {
+                    val b0 = f5 and 0xFF
+                    val b1 = (f5 ushr 8) and 0xFF
+                    val b2 = (f5 ushr 16) and 0xFF
+                    val b3 = (f5 ushr 24) and 0xFF
+                    // 对齐 CA.exe sub_55C673：Data[0]==1 时 Data[5] 4 字节表示四向钉柱触发位；
+                    // 过滤老广场兼容集 TileSquare/*Box* 中残留的未初始化脏字节（仅保留 PinPillar 与合法 0/1 标志）。
+                    val isValidPinPillarFlags = (b0 or b1 or b2 or b3) <= 1 &&
+                        !(name.startsWith("TileSquare/") && !name.contains("PinPillar", ignoreCase = true))
+                    TileInfoSpec(
+                        name = name,
+                        rawType = 1,
+                        kind = TileKind.WALL,
+                        widthCells = f1.coerceIn(1, 16),
+                        heightCells = f2.coerceIn(1, 16),
+                        pinPillarMask = if (isValidPinPillarFlags) TileDirMask.fromPackedPinPillarLE(f5) else TileDirMask.NONE,
+                    )
+                }
                 2 -> {
                     val movable = f2 != 0
                     TileInfoSpec(
