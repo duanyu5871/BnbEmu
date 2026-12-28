@@ -73,7 +73,7 @@ interface BattleObservationView {
     val boardCols: Int
 
     /** 常规水泡引信时长（ms）。 */
-    val bombFuseMs: Long get() = 2_800L
+    val bombFuseMs: Long get() = SimConfig.DEFAULT_BOMB_FUSE_MS
 
     /** 单次爆炸水柱伤害持续窗口（ms）。 */
     val flameWindowMs: Long get() = 570L

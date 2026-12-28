@@ -72,7 +72,7 @@ object BattleFeatureEncoder {
         view: BattleObservationView,
         out: FloatArray,
         offset: Int = 0,
-        bombFuseMs: Float = 2_800f,
+        bombFuseMs: Float = SimConfig.DEFAULT_BOMB_FUSE_MS.toFloat(),
     ) {
         val rows = view.boardRows
         val cols = view.boardCols

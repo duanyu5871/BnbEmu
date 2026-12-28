@@ -275,7 +275,8 @@ class BattleRenderer : Disposable {
                     for (c in 0 until sim.width) {
                         val d = danger[r * sim.width + c]
                         if (d != SimBoard.DANGER_SAFE) {
-                            val urgency = 1f - (d.coerceIn(0, 2800) / 2800f)
+                            val fuseMs = sim.config.bombFuseMs.toInt().coerceAtLeast(1)
+                            val urgency = 1f - (d.coerceIn(0, fuseMs) / fuseMs.toFloat())
                             shape.setColor(1f, 0.25f + (1f - urgency) * 0.65f, 0.1f, 0.22f + urgency * 0.40f)
                             shape.rect(boardX + c * cellPx + 1f, boardY + r * cellPx + 1f, cellPx - 2f, cellPx - 2f)
                         }
@@ -1058,7 +1059,8 @@ class BattleRenderer : Disposable {
             val cy = boardY + by - (cellPx - 1f) + cellPx * 0.50f
             val anchorY = boardY + by
             val remainMs = (b.expireAtMs - sim.nowMs).coerceAtLeast(0L)
-            val urgency = 1f - (remainMs.coerceAtMost(2800L) / 2800f)
+            val fuseMs = sim.config.bombFuseMs.coerceAtLeast(1L)
+            val urgency = 1f - (remainMs.coerceAtMost(fuseMs) / fuseMs.toFloat())
             val pulse = 1f + sin(animTimeSec * (7f + urgency * 14f) + b.id) * (0.06f + urgency * 0.08f)
             sortQueue += SortItem(sortRow = sortRowOf(anchorY), layer = 2, sortY = anchorY, tieBreaker = b.id) {
                 drawPlaceholderBomb(sprites, cx, cy, pulse, b.ownerSlotId, urgency)

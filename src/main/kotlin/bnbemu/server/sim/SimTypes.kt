@@ -16,8 +16,17 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class SimConfig(
-    /** 水泡引信时长（ms）。 */
-    val bombFuseMs: Long = 2_800L,
+    /**
+     * 水泡引信时长（ms）。
+     *
+     * 官服 `FxServer.exe`名义引信为 `2800ms`，
+     * 但主循环 `CTimerThreadNormal` 每 `400ms`（`0x190`）执行一次 `bomb.timer -= elapsed`：
+     * 放泡落在两个 400ms tick 之间时，首跳会直接扣掉一整段 `elapsed`（约 400ms），
+     * 导致实际引爆时长在 `2.4s ~ 2.8s` 之间均匀波动（期望约 **`2.6s`**）。
+     * 本模拟端为对齐客户端 33.3Hz 物理帧与服务端 Bot 仿真采用 `30ms` tick + 绝对到期时间 `expireAtMs`，
+     * 无法直接复用 400ms 主循环；因此将默认引信调整为 `2600ms`，在 tick 周期不同的前提下尽量模仿原版的平均引爆节奏。
+     */
+    val bombFuseMs: Long = DEFAULT_BOMB_FUSE_MS,
     /** 水柱伤害持续窗口（ms，对齐客户端 Fire00 19 帧 ≈ 570ms）。 */
     val flameWindowMs: Long = 570L,
     /**
@@ -100,6 +109,12 @@ data class SimConfig(
         /** 受困水泡内极慢移动步进周期（对齐 CA.exe `0x469728` case 52..55：每 2 tick = 60ms 移动 1px ≈ 16.67 px/s）。 */
         const val TRAPPED_MOVE_TICK_MS = CLIENT_TICK_MS * 2L
         const val DEFAULT_TICK_MS = CLIENT_TICK_MS
+        /**
+         * 默认水泡引信时长（ms）。
+         * 官服名义 2800ms 配合 400ms 主循环倒扣实际均值约 2600ms；
+         * 本模拟端采用 30ms 高频 tick 精确计费，故取 2600ms 尽量模仿原版手感。
+         */
+        const val DEFAULT_BOMB_FUSE_MS = 2_600L
         const val DEFAULT_MATCH_TIMEOUT_MS = 180_000L
         const val DEFAULT_TRAPPED_TIMEOUT_MS = 7_000L
         /** `"Bomb/Bubble"` `00 Lock` 起手 3 帧包裹动画时长（`4 + 4 + 4 = 12` 帧，每帧结束清零 `frameCounter`）。 */

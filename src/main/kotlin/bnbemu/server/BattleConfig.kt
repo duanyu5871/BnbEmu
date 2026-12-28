@@ -46,7 +46,11 @@ data class BattleConfig(
 ) {
     companion object {
         const val DEFAULT_ONLINE_GAME_OVER_DELAY_MS = 1_000L
-        /** onTick 调度周期 (ms)，对齐客户端 `CGameStage_Update` (`CA.exe 0x0055ADDD`: `0x1E = 30ms`，`33.333...` tick/s) */
+        /**
+         * onTick 调度周期 (ms)，对齐客户端 `CGameStage_Update` (`CA.exe 0x0055ADDD`: `0x1E = 30ms`，`33.333...` tick/s)。
+         * 注：官服 `FxServer.exe` 主循环为 `400ms`（`0x190`）一跳，本模拟端因需驱动 30Hz Bot 物理仿真保持 30ms 节拍，
+         * 并将 [SimConfig.DEFAULT_BOMB_FUSE_MS] 调为 `2600ms`（官服 2800ms 在 400ms 倒扣下的均值）以尽量模仿原版引爆节奏。
+         */
         const val TICK_INTERVAL_MS: Long = 30L
 
         /** 在线对局默认的 [SimConfig] 预设。 */
