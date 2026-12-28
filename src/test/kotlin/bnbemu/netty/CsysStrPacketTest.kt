@@ -146,8 +146,8 @@ class CsysStrPacketTest {
         for (k in expectedBattleSay) assertTrue(k in keys, "缺少激战台词 key: $k")
 
         val expectedChars = listOf(
-            "ch08", "ch09", "ch14", "ch15", "ch16", "ch17", "ch18", "ch19",
-            "ch25", "ch26", "ch27", "ch28", "ch29",
+            "ch08", "ch09", "ch14", "ch15", "ch17", "ch18", "ch19",
+            "ch25", "ch26", "ch27", "ch28", "ch30", "ch31",
         )
         for (k in expectedChars) assertTrue(k in keys, "缺少角色名 key: $k")
 

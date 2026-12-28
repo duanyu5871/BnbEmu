@@ -141,7 +141,10 @@ val StartGameReq = PKTHandler { c ->
         val slot = room.slots.getOrNull(i)
         val rawBomber = slot?.bomber?.toInt()
         val bomberId = when {
-            rawBomber == RANDOM_CHARACTER_ID -> CharacterRules.rollRandomBomber()
+            rawBomber == RANDOM_CHARACTER_ID -> {
+                val profile = slot.protocolProfile ?: if (i == 0) c.player else null
+                CharacterRules.rollRandomBomber(profile = profile)
+            }
             rawBomber != null -> rawBomber
             i == 0 -> CharacterType.Dao.value
             else -> CharacterType.Boz.value

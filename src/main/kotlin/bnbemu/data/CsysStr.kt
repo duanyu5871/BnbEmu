@@ -153,13 +153,13 @@ object CsysStr {
         "Ch08" to "Sue",
         "Ch09" to "HooU",
         "Ch15" to "Posh Sue",
-        "Ch16" to "Erini",
         "Ch19" to "Ray",
         "Ch25" to "Posh HooU",
         "Ch26" to "Lucy",
         "Ch27" to "Posh Ray",
         "Ch28" to "Posh Lucy",
-        "Ch29" to "Posh Erini",
+        "Ch30" to "Erini",
+        "Ch31" to "Posh Erini",
     )
 
     /** csysstr.ssd 缓存体明文：u16 LE 条数 + 逐条两个 u32 LE 长度前缀串。 */

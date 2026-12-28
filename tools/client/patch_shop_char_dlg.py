@@ -65,8 +65,8 @@ PATCH_AREA_VA = 0x00B94500
 PATCH_AREA_RAW = 0x006E0500
 PATCH_AREA_LEN = 0x0B00  # 0x6E0500..0x6E1000（0x6E0200..0x6E0494 由 patch_shop_chara_banner 占用）
 
-SHOP_CHAR_LIST: tuple[int, ...] = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 19, 26)
-TOOLTIP_LOOP_LIMIT = max(SHOP_CHAR_LIST) + 1  # 27
+SHOP_CHAR_LIST: tuple[int, ...] = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 19, 26)
+TOOLTIP_LOOP_LIMIT = max(SHOP_CHAR_LIST) + 1  # 31
 DLG_PATH_STR = b"Shop/S_DlgSelecChar_4x4\x00"
 
 OLD_COORDS = (
@@ -218,13 +218,13 @@ def build_patches() -> list[tuple[str, int, bytes, bytes]]:
             bytes.fromhex("c7 45 e8 06 02 00 00 c7 45 ec 04 00 00 00 c7 45 f0 0c 01 00 00 c7 45 f4 ba 00 00 00"),
         ),
         (
-            "sub_5D0774 Tooltip 循环初始上限=27",
+            f"sub_5D0774 Tooltip 循环初始上限={TOOLTIP_LOOP_LIMIT}",
             0x1D0A80,
             bytes.fromhex("e8 4e 5b f0 ff"),
             struct.pack("<BI", 0xB8, TOOLTIP_LOOP_LIMIT),
         ),
         (
-            "sub_5D0774 Tooltip 循环步进上限=27",
+            f"sub_5D0774 Tooltip 循环步进上限={TOOLTIP_LOOP_LIMIT}",
             0x1D0AFB,
             bytes.fromhex("e8 d3 5a f0 ff"),
             struct.pack("<BI", 0xB8, TOOLTIP_LOOP_LIMIT),

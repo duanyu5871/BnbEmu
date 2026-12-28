@@ -37,12 +37,6 @@ object CharacterRules {
 
     private val evoCardByBaseChar: Map<Int, EvoCardRule> = EVO_CARDS.associateBy { it.baseCharId }
 
-    /** 随机抽中隐藏角色的分母（1/30 命中隐藏池） */
-    const val RANDOM_BOMBER_RARE_ROLL_DIVISOR = 30
-
-    /** 隐藏角色双形态权重分母（1/3 出 Lodumani，2/3 出 Santa） */
-    const val RANDOM_BOMBER_VARIANT_ROLL_DIVISOR = 3
-
     /** 基础普通角色数（0..7：Dao..Plunk，对应 BomberAttr 类别 0） */
     const val NORMAL_BOMBER_COUNT = 8
 
@@ -61,18 +55,13 @@ object CharacterRules {
     }
 
     /**
-     * 随机选角（问号哨兵 [bnbemu.packet.battle.RANDOM_CHARACTER_ID] = 13）掷骰，
-     * - `29/30` 概率在基础 8 角色（`0..7`）中均匀抽取；
-     * - `1/30` 概率命中隐藏角色池，再按 `1:2` 权重抽取（`1/3` 出 [CharacterType.Lodumani]，`2/3` 出 [CharacterType.Santa]）。
+     * 随机选角（问号哨兵 [bnbemu.packet.battle.RANDOM_CHARACTER_ID] = 13）掷骰：
+     * 从 0..7 基础角色中均匀抽取；若传入玩家档案且已装备对应进阶角色卡，则映射为升级角色。
      */
-    fun rollRandomBomber(rng: Random = Random.Default): Int =
-        if (rng.nextInt(RANDOM_BOMBER_RARE_ROLL_DIVISOR) != 0) {
-            rng.nextInt(NORMAL_BOMBER_COUNT)
-        } else if (rng.nextInt(RANDOM_BOMBER_VARIANT_ROLL_DIVISOR) != 0) {
-            CharacterType.Santa.value
-        } else {
-            CharacterType.Lodumani.value
-        }
+    fun rollRandomBomber(profile: PlayerProfile? = null, rng: Random = Random.Default): Int {
+        val rolled = rng.nextInt(NORMAL_BOMBER_COUNT)
+        return if (profile != null) resolveEffectiveBomber(rolled, profile) else rolled
+    }
 
     private val characterTypeById: Map<Int, CharacterType> =
         CharacterType.entries.associateBy { it.value }

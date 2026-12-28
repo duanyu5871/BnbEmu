@@ -33,8 +33,6 @@ enum class CharacterType(val value: Int) {
     SuperDao(14),
     // 超级月野兔
     SuperSue(15),
-    // 洋葱妹妹
-    Erini(16),
     // 超级小强
     SuperMoss(17),
     // 超级黑妞
@@ -49,11 +47,10 @@ enum class CharacterType(val value: Int) {
     SuperRay(27),
     // 超级露西
     SuperLucy(28),
+    // 洋葱妹妹
+    Erini(30),
     // 超级洋葱妹妹
-    SuperErini(29),
-    // 隐藏角色：海盗船长 / 圣诞老人
-    Lodumani(30),
-    Santa(31)
+    SuperErini(31)
 }
 
 /**

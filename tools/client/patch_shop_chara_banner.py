@@ -69,11 +69,11 @@ CHARA_BANNER_UPDATES: list[tuple[int, str]] = [
     (13, "Shop/S_Chara19"),  # C12 (SuperUni1)
     (14, "Shop/S_Chara13"),  # C13 (SuperDao / 皮蛋超人)
     (15, "Shop/S_Chara18"),  # C18 (SuperSue / 超级月野兔)
-    (16, "Shop/S_Chara16"),  # C19 (Erini / 洋葱妹妹)
     (17, "Shop/S_Chara03"),  # C20 (SuperMoss -> Moss 横幅回退)
     (18, "Shop/S_Chara01"),  # C21 (SuperDiz -> Diz 横幅回退)
     (25, "Shop/S_Chara15"),  # C25 (SuperHooU -> HooU 横幅回退)
-    (29, "Shop/S_Chara16"),  # C29 (SuperErini -> Erini 横幅回退)
+    (30, "Shop/S_Chara16"),  # C19 (Erini / 洋葱妹妹)
+    (31, "Shop/S_Chara16"),  # C29 (SuperErini -> Erini 横幅回退)
 ]
 
 # BomberAttr 下标 (0..31) -> Shop/S_SelChara*
@@ -84,7 +84,6 @@ SEL_CHARA_UPDATES: list[tuple[int, str]] = [
     (13, "Shop/S_SelChara19"),
     (14, "Shop/S_SelChara13"),
     (15, "Shop/S_SelChara18"),
-    (16, "Shop/S_SelChara16"),
     (17, "Shop/S_SelChara21"),
     (18, "Shop/S_SelChara22"),
     (19, "Shop/S_SelChara23"),
@@ -92,7 +91,8 @@ SEL_CHARA_UPDATES: list[tuple[int, str]] = [
     (26, "Shop/S_SelChara26"),
     (27, "Shop/S_SelChara27"),
     (28, "Shop/S_SelChara28"),
-    (29, "Shop/S_SelChara29"),
+    (30, "Shop/S_SelChara16"),
+    (31, "Shop/S_SelChara29"),
 ]
 
 
