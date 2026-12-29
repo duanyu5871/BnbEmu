@@ -153,6 +153,7 @@ object CsysStr {
         "Ch08" to "Sue",
         "Ch09" to "HooU",
         "Ch15" to "Posh Sue",
+        "Ch16" to "Posh Boz",
         "Ch19" to "Ray",
         "Ch25" to "Posh HooU",
         "Ch26" to "Lucy",

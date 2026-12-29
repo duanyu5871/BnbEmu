@@ -9,8 +9,9 @@ class CharacterRulesTest {
 
     @Test
     fun `CharacterType covers playable and hidden bomber ids excluding AI NPCs`() {
-        val expected = ((0..15) + (17..19) + (25..28) + (30..31)).toSet()
+        val expected = ((0..19) + (25..28) + (30..31)).toSet()
         assertEquals(expected, CharacterType.entries.map { it.value }.toSet())
+        assertEquals(16, CharacterType.SuperBoz.value)
         assertEquals(30, CharacterType.Erini.value)
         assertEquals(31, CharacterType.SuperErini.value)
     }
@@ -27,7 +28,7 @@ class CharacterRulesTest {
         assertEquals("SuperUni", CharacterRules.bomberModelName(13))
         assertEquals("SuperDao", CharacterRules.bomberModelName(14))
         assertEquals("SuperSue", CharacterRules.bomberModelName(15))
-        assertEquals("Dao", CharacterRules.bomberModelName(16))
+        assertEquals("SuperBoz", CharacterRules.bomberModelName(16))
         assertEquals("SuperMoss", CharacterRules.bomberModelName(17))
         assertEquals("SuperDiz", CharacterRules.bomberModelName(18))
         assertEquals("Ray", CharacterRules.bomberModelName(19))
@@ -93,7 +94,7 @@ class CharacterRulesTest {
     }
 
     @Test
-    fun `all eleven evo cards fit uniquely inside equip group 6 without overflowing into group 7`() {
+    fun `all twelve evo cards fit uniquely inside equip group 6 without overflowing into group 7`() {
         val slots = CharacterRules.EVO_CARDS.map { it.compositeSlot }
         assertEquals(CharacterRules.EVO_CARDS.size, slots.toSet().size, "升级卡复合槽位必须唯一")
 
@@ -107,6 +108,8 @@ class CharacterRulesTest {
         val byItem = CharacterRules.EVO_CARDS.associateBy { it.itemId }
         assertEquals(8, byItem.getValue(1615).subSlot)
         assertEquals(152, byItem.getValue(1615).compositeSlot)
+        assertEquals(5, byItem.getValue(1616).subSlot)
+        assertEquals(149, byItem.getValue(1616).compositeSlot)
         assertEquals(9, byItem.getValue(1625).subSlot)
         assertEquals(153, byItem.getValue(1625).compositeSlot)
         assertEquals(19, byItem.getValue(1627).subSlot)
@@ -115,5 +118,18 @@ class CharacterRulesTest {
         assertEquals(166, byItem.getValue(1628).compositeSlot)
         assertEquals(23, byItem.getValue(1631).subSlot)
         assertEquals(167, byItem.getValue(1631).compositeSlot)
+    }
+
+    @Test
+    fun `BomberAttr slot 16 matches SuperBoz C17 stats`() {
+        val stats = bnbemu.data.BattleAttrCatalog.bomberStats(CharacterType.SuperBoz.value)
+        assertEquals(16, stats.bomberId)
+        assertEquals("Character/C17", stats.name)
+        assertEquals(5, stats.initSpeed)
+        assertEquals(10, stats.maxSpeed)
+        assertEquals(3, stats.initBomb)
+        assertEquals(9, stats.maxBomb)
+        assertEquals(1, stats.initPower)
+        assertEquals(7, stats.maxPower)
     }
 }

@@ -2,7 +2,7 @@
   "schema": "bnbemu/shop_catalog@1",
   "source": {
     "origin": "S->C op 65 (CShopItemMan) / 客户端 fxstock.ini 同源",
-    "item_count": 7102,
+    "item_count": 7103,
     "block_size": 50544,
     "block_sha256": "8348b60e39d07dea1197a69091c1b75b1d9508540026c49263aa4d317feda5fe",
     "plain_hash": "0x75d92163",
@@ -7082,6 +7082,7 @@
     {"prod_id":1617,"category":16,"name":"Posh Moss","period_type":16,"item_id":1617,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-2,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},
     {"prod_id":1618,"category":16,"name":"Posh Diz","period_type":16,"item_id":1618,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-1,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},
     {"prod_id":1615,"category":16,"name":"Posh Sue","period_type":16,"item_id":1615,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-11,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},
+    {"prod_id":1616,"category":16,"name":"Posh Boz","period_type":16,"item_id":1616,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-12,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},
     {"prod_id":1625,"category":16,"name":"Posh HooU","period_type":16,"item_id":1625,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-10,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},
     {"prod_id":1627,"category":16,"name":"Posh Ray","period_type":16,"item_id":1627,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-9,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},
     {"prod_id":1628,"category":16,"name":"Posh Lucy","period_type":16,"item_id":1628,"count":1,"desc":"Item/CharDeco","price1":50000,"price2":50000,"f3":0,"f4":0,"f5":0,"f6":0,"sort_order":-8,"f8":0,"pay_type":1,"f10":0,"f11":0,"f12":0,"f13":0,"f14":1},

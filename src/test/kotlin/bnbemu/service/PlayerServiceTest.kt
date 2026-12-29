@@ -252,7 +252,8 @@ class PlayerServiceTest {
     @Test
     fun `character rules resolve Marid 4 to LuxuryMarid 10`() {
         assertEquals(10, CharacterRules.resolveEffectiveBomber(4))
-        assertEquals(5, CharacterRules.resolveEffectiveBomber(5))
+        assertEquals(16, CharacterRules.resolveEffectiveBomber(5))
+        assertEquals(3, CharacterRules.resolveEffectiveBomber(3))
         assertEquals("Marid", CharacterRules.bomberModelName(4))
         assertEquals("Marid", CharacterRules.bomberModelName(10))
     }
@@ -413,9 +414,9 @@ class PlayerServiceTest {
     }
 
     @Test
-    fun `all eleven character evolution cards unlock their mapped evolved bomber when purchased and equipped`() {
+    fun `all twelve character evolution cards unlock their mapped evolved bomber when purchased and equipped`() {
         val profile = PlayerService.loginOrRegister("evo_collector")
-        assertEquals(11, CharacterRules.EVO_CARDS.size)
+        assertEquals(12, CharacterRules.EVO_CARDS.size)
         for (rule in CharacterRules.EVO_CARDS) {
             val def = bnbemu.data.ItemDefCatalog.find(rule.itemId)
             assertNotNull(def, "item_def 缺少升级卡 ${rule.itemId}")

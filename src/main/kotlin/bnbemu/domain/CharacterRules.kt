@@ -38,13 +38,14 @@ object CharacterRules {
     /** 蓝妹妹进阶卡的复合槽位 0x94 (148) = 24×6 + 4（客户端 `sub_67884E(16) == 6`） */
     const val MARID_EVO_CARD_COMPOSITE_SLOT = 6 * EQUIP_SLOTS_PER_GROUP + EquipSlot.CHAR_DECO
 
-    /** 全部 11 张角色升级卡映射（基础角色 → 进阶角色，itemId = 1600 + skinId） */
+    /** 全部 12 张角色升级卡映射（基础角色 → 进阶角色，itemId = 1600 + skinId） */
     val EVO_CARDS: List<EvoCardRule> = listOf(
         EvoCardRule(itemId = MARID_EVO_CARD_ITEM_ID, baseCharId = CharacterType.Marid.value, evolvedCharId = CharacterType.PoshEvie.value),
         EvoCardRule(itemId = 1611, baseCharId = CharacterType.Plunk.value, evolvedCharId = CharacterType.LuxuryKephi.value),
         EvoCardRule(itemId = 1612, baseCharId = CharacterType.Ike.value, evolvedCharId = CharacterType.SuperUni.value),
         EvoCardRule(itemId = 1614, baseCharId = CharacterType.Dao.value, evolvedCharId = CharacterType.SuperDao.value),
         EvoCardRule(itemId = 1615, baseCharId = CharacterType.Sue.value, evolvedCharId = CharacterType.SuperSue.value),
+        EvoCardRule(itemId = 1616, baseCharId = CharacterType.Boz.value, evolvedCharId = CharacterType.SuperBoz.value),
         EvoCardRule(itemId = 1617, baseCharId = CharacterType.Moss.value, evolvedCharId = CharacterType.SuperMoss.value),
         EvoCardRule(itemId = 1618, baseCharId = CharacterType.Diz.value, evolvedCharId = CharacterType.SuperDiz.value),
         EvoCardRule(itemId = 1625, baseCharId = CharacterType.HooU.value, evolvedCharId = CharacterType.SuperHooU.value),

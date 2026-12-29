@@ -47,7 +47,7 @@ BAK_SUFFIX = ".scharabak"
 IMAGE_BASE = 0x00400000
 PATCH_VA = 0x00B94200
 PATCH_RAW = 0x006E0200
-PATCH_AREA_LEN = 0x0E00  # 0x6E0200..0x6E1000
+PATCH_AREA_LEN = 0x0300  # 0x6E0200..0x6E0500（0x6E0500 起由 patch_shop_char_dlg 等占用）
 
 ADDR_STD_STRING_ASSIGN = 0x0044886E  # __thiscall std::string::assign(const char*) -> ret 4
 ADDR_EH_EPILOG3 = 0x0071DC24
@@ -69,6 +69,7 @@ CHARA_BANNER_UPDATES: list[tuple[int, str]] = [
     (13, "Shop/S_Chara19"),  # C12 (SuperUni1)
     (14, "Shop/S_Chara13"),  # C13 (SuperDao / 皮蛋超人)
     (15, "Shop/S_Chara18"),  # C18 (SuperSue / 超级月野兔)
+    (16, "Shop/S_Chara20"),  # C17 (SuperBoz / 超级宝宝)
     (17, "Shop/S_Chara03"),  # C20 (SuperMoss -> Moss 横幅回退)
     (18, "Shop/S_Chara01"),  # C21 (SuperDiz -> Diz 横幅回退)
     (25, "Shop/S_Chara15"),  # C25 (SuperHooU -> HooU 横幅回退)
@@ -84,6 +85,7 @@ SEL_CHARA_UPDATES: list[tuple[int, str]] = [
     (13, "Shop/S_SelChara19"),
     (14, "Shop/S_SelChara13"),
     (15, "Shop/S_SelChara18"),
+    (16, "Shop/S_SelChara20"),
     (17, "Shop/S_SelChara21"),
     (18, "Shop/S_SelChara22"),
     (19, "Shop/S_SelChara23"),
@@ -219,15 +221,22 @@ def main() -> int:
     cur_chara = data[chara_off:chara_off + 6]
     cur_patch = data[PATCH_RAW:PATCH_RAW + len(payload)]
 
+    def is_in_patch_jmp(hook_bytes: bytes, hook_va: int) -> bool:
+        if len(hook_bytes) != 6 or hook_bytes[0] != 0xE9 or hook_bytes[5] != 0x90:
+            return False
+        dst = hook_va + 5 + struct.unpack_from("<i", hook_bytes, 1)[0]
+        return PATCH_VA <= dst < PATCH_VA + PATCH_AREA_LEN
+
     patched = (cur_sel == hook_sel_new and cur_chara == hook_chara_new and cur_patch == payload)
     clean = (
         cur_sel == HOOK_SEL_ORIG
         and cur_chara == HOOK_CHARA_ORIG
         and data[PATCH_RAW:PATCH_RAW + PATCH_AREA_LEN] == b"\x00" * PATCH_AREA_LEN
     )
+    updatable = is_in_patch_jmp(cur_sel, HOOK_SEL_VA) and is_in_patch_jmp(cur_chara, HOOK_CHARA_VA)
 
     if args.verify:
-        state = "已打" if patched else ("未打" if clean else "未知/冲突")
+        state = "已打" if patched else ("未打" if clean else ("旧版已打" if updatable else "未知/冲突"))
         print(f"文件        : {exe}")
         print(f"状态        : {state}")
         print(f"  hook_sel  : {cur_sel.hex(' ')} (期望补丁 {hook_sel_new.hex(' ')})")
@@ -236,18 +245,19 @@ def main() -> int:
         return 0 if patched else 1
 
     print(f"文件        : {exe}")
-    print(f".patch 载荷 : {len(payload)} B @ VA 0x{PATCH_VA:08X} (raw 0x{PATCH_RAW:X})")
+    print(f".patch 载荷 : {len(payload)} B / {PATCH_AREA_LEN} B @ VA 0x{PATCH_VA:08X} (raw 0x{PATCH_RAW:X})")
     print(f"hook_sel    : 0x{HOOK_SEL_VA:08X}  {cur_sel.hex(' ')} -> {hook_sel_new.hex(' ')}")
     print(f"hook_chara  : 0x{HOOK_CHARA_VA:08X}  {cur_chara.hex(' ')} -> {hook_chara_new.hex(' ')}")
 
     if patched:
         print("[=] 补丁已是目标状态，无需修改")
         return 0
-    if not clean:
+    if not clean and not updatable:
         print("[!] 指纹与原始字节/空白 .patch 区不符，已中止以避免误覆盖。")
         return 2
     if not args.apply:
-        print("[dry-run] 未写入。确认无误后加 --apply")
+        mode = "原地更新" if updatable else "首次打补丁"
+        print(f"[dry-run] ({mode}) 未写入。确认无误后加 --apply")
         return 0
 
     if not bak.is_file():
@@ -259,6 +269,7 @@ def main() -> int:
     out = bytearray(data)
     out[sel_off:sel_off + 6] = hook_sel_new
     out[chara_off:chara_off + 6] = hook_chara_new
+    out[PATCH_RAW:PATCH_RAW + PATCH_AREA_LEN] = b"\x00" * PATCH_AREA_LEN
     out[PATCH_RAW:PATCH_RAW + len(payload)] = payload
     exe.write_bytes(out)
 

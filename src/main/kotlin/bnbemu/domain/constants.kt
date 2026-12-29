@@ -33,6 +33,8 @@ enum class CharacterType(val value: Int) {
     SuperDao(14),
     // 超级月野兔
     SuperSue(15),
+    // 超级宝宝
+    SuperBoz(16),
     // 超级小强
     SuperMoss(17),
     // 超级黑妞
