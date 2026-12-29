@@ -413,9 +413,9 @@ class PlayerServiceTest {
     }
 
     @Test
-    fun `all six character evolution cards unlock their mapped evolved bomber when purchased and equipped`() {
+    fun `all eleven character evolution cards unlock their mapped evolved bomber when purchased and equipped`() {
         val profile = PlayerService.loginOrRegister("evo_collector")
-        assertEquals(6, CharacterRules.EVO_CARDS.size)
+        assertEquals(11, CharacterRules.EVO_CARDS.size)
         for (rule in CharacterRules.EVO_CARDS) {
             val def = bnbemu.data.ItemDefCatalog.find(rule.itemId)
             assertNotNull(def, "item_def 缺少升级卡 ${rule.itemId}")

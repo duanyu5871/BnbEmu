@@ -3,7 +3,7 @@
   "source": {
     "origin": "S->C op 60 (CUserItem / UserItem 0x00676CFA)",
     "base_bin": "src/main/resources/data/item_def_base.bin",
-    "item_count": 7347,
+    "item_count": 7352,
     "block_size": 46879,
     "block_sha256": "107a74d94757d2e1ea4c4ea55f2f92283782b0e89408c1447ab4479a7905fe3f",
     "note": "前 882 条来自 item_def_base.bin 基准；后续条目由 tools/data/sync_shop_from_resources.py 扫描 resource/ 批量补全；每条物品定义一行便于 diff。"
@@ -7344,6 +7344,11 @@
     {"item_id":1614,"category":16,"name":"Item/CharDeco","skin_id":14,"target_char_id":0,"param":1,"desc":"Super Dao Upgrade","flags":0,"status":1},
     {"item_id":1617,"category":16,"name":"Item/CharDeco","skin_id":17,"target_char_id":2,"param":1,"desc":"Super Moss Upgrade","flags":0,"status":1},
     {"item_id":1618,"category":16,"name":"Item/CharDeco","skin_id":18,"target_char_id":1,"param":1,"desc":"Super Diz Upgrade","flags":0,"status":1},
+    {"item_id":1615,"category":16,"name":"Item/CharDeco","skin_id":15,"target_char_id":8,"param":1,"desc":"Posh Sue Upgrade","flags":0,"status":1},
+    {"item_id":1625,"category":16,"name":"Item/CharDeco","skin_id":25,"target_char_id":9,"param":1,"desc":"Posh HooU Upgrade","flags":0,"status":1},
+    {"item_id":1627,"category":16,"name":"Item/CharDeco","skin_id":27,"target_char_id":19,"param":1,"desc":"Posh Ray Upgrade","flags":0,"status":1},
+    {"item_id":1628,"category":16,"name":"Item/CharDeco","skin_id":28,"target_char_id":26,"param":1,"desc":"Posh Lucy Upgrade","flags":0,"status":1},
+    {"item_id":1631,"category":16,"name":"Item/CharDeco","skin_id":31,"target_char_id":30,"param":1,"desc":"Posh Erini Upgrade","flags":0,"status":1},
     {"item_id":958013031,"category":19,"name":"Item/AvatarDeco","skin_id":8,"target_char_id":1,"param":3031,"desc":"Daltokki Avatar 10-3031","flags":0,"status":1},
     {"item_id":958103031,"category":19,"name":"Item/AvatarDeco","skin_id":8,"target_char_id":10,"param":3031,"desc":"Daltokki Avatar 21-3031","flags":0,"status":1},
     {"item_id":958113031,"category":19,"name":"Item/AvatarDeco","skin_id":8,"target_char_id":11,"param":3031,"desc":"Daltokki Avatar 41-3031","flags":0,"status":1},

@@ -91,4 +91,29 @@ class CharacterRulesTest {
             + setOf(CharacterType.PoshEvie.value, CharacterType.SuperDao.value))
         assertEquals(expected, rolledSet)
     }
+
+    @Test
+    fun `all eleven evo cards fit uniquely inside equip group 6 without overflowing into group 7`() {
+        val slots = CharacterRules.EVO_CARDS.map { it.compositeSlot }
+        assertEquals(CharacterRules.EVO_CARDS.size, slots.toSet().size, "升级卡复合槽位必须唯一")
+
+        for (rule in CharacterRules.EVO_CARDS) {
+            assertTrue(rule.subSlot in 0 until EQUIP_SLOTS_PER_GROUP, "subSlot 越界: $rule")
+            assertEquals(6, rule.compositeSlot / EQUIP_SLOTS_PER_GROUP, "compositeSlot 必须落在 group 6: $rule")
+            assertEquals(rule.subSlot, rule.compositeSlot % EQUIP_SLOTS_PER_GROUP, "op 198 子槽位回算不符: $rule")
+        }
+
+        // 核对新升级卡的精确子槽位与复合槽位（与 patch_upgrade_card_all.py 的 GROUP6_SLOT_REMAP 对齐）
+        val byItem = CharacterRules.EVO_CARDS.associateBy { it.itemId }
+        assertEquals(8, byItem.getValue(1615).subSlot)
+        assertEquals(152, byItem.getValue(1615).compositeSlot)
+        assertEquals(9, byItem.getValue(1625).subSlot)
+        assertEquals(153, byItem.getValue(1625).compositeSlot)
+        assertEquals(19, byItem.getValue(1627).subSlot)
+        assertEquals(163, byItem.getValue(1627).compositeSlot)
+        assertEquals(22, byItem.getValue(1628).subSlot)
+        assertEquals(166, byItem.getValue(1628).compositeSlot)
+        assertEquals(23, byItem.getValue(1631).subSlot)
+        assertEquals(167, byItem.getValue(1631).compositeSlot)
+    }
 }

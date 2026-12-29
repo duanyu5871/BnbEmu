@@ -63,6 +63,7 @@ BAK_SUFFIX = ".avatardecobak"
 COMPAT_PAIRS: tuple[tuple[int, int], ...] = (
     (12, 6),   # 原版保留: SuperUni (12) -> Ike (6)
     (15, 8),   # SuperSue (15) -> Sue (8)
+    (25, 9),   # SuperHooU (25) -> HooU (9)
     (27, 19),  # SuperRay (27) -> Ray (19)
     (28, 26),  # SuperLucy (28) -> Lucy (26)
     (31, 30),  # SuperErini (31) -> Erini (30)

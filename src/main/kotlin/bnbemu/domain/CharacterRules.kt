@@ -9,14 +9,27 @@ import kotlin.random.Random
  * 与 packet/user/UserInventory.kt 的角色规则。
  */
 object CharacterRules {
-    /** 角色升级卡（category=16）规则：基础角色 → 进阶角色 */
+    /**
+     * 角色升级卡（category=16）规则：基础角色 → 进阶角色。
+     *
+     * 客户端 `CUserInventory` 的 group 6 仅有 24 槽（0..23，复合槽位 144..167），
+     * `baseCharId >= 24` 的角色（Lucy=26、Erini=30）经 `patch_upgrade_card_all.py`
+     * 重映射至空闲子槽 22/23，避免越界踩坏相邻的 group 7。
+     */
     data class EvoCardRule(
         val itemId: Int,
         val baseCharId: Int,
         val evolvedCharId: Int,
+        val subSlot: Int = baseCharId,
     ) {
-        /** 客户端 `sub_67884E(16) == 6`，复合槽位 = 24×6 + baseCharId */
-        val compositeSlot: Int get() = 6 * EQUIP_SLOTS_PER_GROUP + baseCharId
+        init {
+            require(subSlot in 0 until EQUIP_SLOTS_PER_GROUP) {
+                "EvoCardRule subSlot=$subSlot 越界 (须在 0..${EQUIP_SLOTS_PER_GROUP - 1})"
+            }
+        }
+
+        /** 客户端 `sub_67884E(16) == 6`，复合槽位 = 24×6 + subSlot（严格落在 144..167） */
+        val compositeSlot: Int get() = 6 * EQUIP_SLOTS_PER_GROUP + subSlot
     }
 
     /** 蓝妹妹 (Posh Evie / LuxuryMarid) 进阶角色卡独立 itemId（1600 + skinId，不再占用 2082 蝴蝶翅膀） */
@@ -25,14 +38,19 @@ object CharacterRules {
     /** 蓝妹妹进阶卡的复合槽位 0x94 (148) = 24×6 + 4（客户端 `sub_67884E(16) == 6`） */
     const val MARID_EVO_CARD_COMPOSITE_SLOT = 6 * EQUIP_SLOTS_PER_GROUP + EquipSlot.CHAR_DECO
 
-    /** 全部 6 张角色升级卡映射（基础角色 → 进阶角色，itemId = 1600 + skinId） */
+    /** 全部 11 张角色升级卡映射（基础角色 → 进阶角色，itemId = 1600 + skinId） */
     val EVO_CARDS: List<EvoCardRule> = listOf(
         EvoCardRule(itemId = MARID_EVO_CARD_ITEM_ID, baseCharId = CharacterType.Marid.value, evolvedCharId = CharacterType.PoshEvie.value),
         EvoCardRule(itemId = 1611, baseCharId = CharacterType.Plunk.value, evolvedCharId = CharacterType.LuxuryKephi.value),
         EvoCardRule(itemId = 1612, baseCharId = CharacterType.Ike.value, evolvedCharId = CharacterType.SuperUni.value),
         EvoCardRule(itemId = 1614, baseCharId = CharacterType.Dao.value, evolvedCharId = CharacterType.SuperDao.value),
+        EvoCardRule(itemId = 1615, baseCharId = CharacterType.Sue.value, evolvedCharId = CharacterType.SuperSue.value),
         EvoCardRule(itemId = 1617, baseCharId = CharacterType.Moss.value, evolvedCharId = CharacterType.SuperMoss.value),
         EvoCardRule(itemId = 1618, baseCharId = CharacterType.Diz.value, evolvedCharId = CharacterType.SuperDiz.value),
+        EvoCardRule(itemId = 1625, baseCharId = CharacterType.HooU.value, evolvedCharId = CharacterType.SuperHooU.value),
+        EvoCardRule(itemId = 1627, baseCharId = CharacterType.Ray.value, evolvedCharId = CharacterType.SuperRay.value),
+        EvoCardRule(itemId = 1628, baseCharId = CharacterType.Lucy.value, evolvedCharId = CharacterType.SuperLucy.value, subSlot = 22),
+        EvoCardRule(itemId = 1631, baseCharId = CharacterType.Erini.value, evolvedCharId = CharacterType.SuperErini.value, subSlot = 23),
     )
 
     private val evoCardByBaseChar: Map<Int, EvoCardRule> = EVO_CARDS.associateBy { it.baseCharId }
