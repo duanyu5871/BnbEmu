@@ -6,23 +6,18 @@
 
 ## 1. 快速启动（Windows PowerShell）
 
-项目使用 JDK 21，编译产物在 `target/classes`。首次运行先缓存一次 classpath（注意 `-Dmdep.outputFile` 必须加引号，防止 PowerShell 拆分参数）：
+执行jar：`target/llmduelcli.jar`（由`mvn package`生成）
 
 ```powershell
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk21.0.12_9'
-if (-not (Test-Path logs)) { New-Item -ItemType Directory -Path logs | Out-Null }
-mvn -q dependency:build-classpath "-Dmdep.outputFile=logs/cp.txt"
-$cp = "target/classes;" + (Get-Content logs/cp.txt -Raw).Trim()
-
 # 开新局（默认我方 Sue slot=0 team=0，敌方 PoshEvie slot=1..N team=1）
-& "$env:JAVA_HOME\bin\java.exe" -cp $cp bnbemu.utils.headless.LlmDuelCli new --map Patrit14 --bots 3 --seed 1001 --session logs/patrit14-3bots.json
+java -jar target/llmduelcli.jar new --map Patrit14 --bots 3 --seed 1001 --session logs/patrit14-3bots.json
 
 # 执行连招（建议加 --stop-on-bomb false，避免被远处 Bot 放泡频繁打断）
-& "$env:JAVA_HOME\bin\java.exe" -cp $cp bnbemu.utils.headless.LlmDuelCli plan --moves "L@2,PUSH:D,D@1,L@1,B+R@1" --stop-on-bomb false --session logs/patrit14-3bots.json
+java -jar target/llmduelcli.jar plan --moves "L@2,PUSH:D,D@1,L@1,B+R@1" --stop-on-bomb false --session logs/patrit14-3bots.json
+
+# 查看当前局面
+java -jar target/llmduelcli.jar show --session logs/patrit14-3bots.json
 ```
-
-会话 JSON 与 `DuelReplayDriver` 100% 兼容，随时可用客户端回放复盘。
-
 ---
 
 ## 2. CLI 指令与避坑

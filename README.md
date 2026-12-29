@@ -38,6 +38,23 @@ The NA server was chosen initially purely because packet-sniffing existing priva
 不做联机功能，专注开发单机功能。
 最初选美服纯粹是因为能抓包现成私服方便开发，不考虑更换版本了。
 
+
+| 功能     | Feature            |  |
+|--------|--------------------|:--:|
+| 房间管理   | Room Management    | ✅  |
+| 练习模式   | Practice Mode      | ✅  |
+| 激战模式   | Battle Mode        | ✅  |
+| 怪物模式   | Monster Mode       | ✅  |
+| 背包管理   | Inventory          | ✅  |
+| 商城购物   | Shop               | ✅  |
+| 飞机空投   | Airdrop            | ✅  |
+| 金币道具掉落 | Item & Lucci Drops | ✅  |
+| AI机器人  | AI Bot             | ✅  |
+| 广场     | Square             | ✅  |
+| 联机对战   | Multiplayer        |  ❌  |
+| 2P     | 2P                 |  ❌  |
+
+
 ## Credits
 
 Initially based on https://github.com/chuichuide/pingu
