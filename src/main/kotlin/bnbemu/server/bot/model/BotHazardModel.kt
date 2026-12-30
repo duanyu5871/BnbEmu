@@ -403,7 +403,7 @@ internal class BotHazardModel {
                     landBlockStart = launchRem
                     val travel = slideScratch.travelMs.toInt()
                     val actDelay = max(travel, obs.launchedBombActivationDelayMs.toInt())
-                    effectiveRem = (launchRem + max(obs.bombFuseMs.toInt(), travel)).coerceIn(0, MAX_HORIZON_MS)
+                    effectiveRem = (launchRem + actDelay + obs.defaultLandingFuseMs.toInt()).coerceIn(0, MAX_HORIZON_MS)
                     chainableFrom = (launchRem + actDelay).coerceIn(0, MAX_HORIZON_MS)
                 }
             } else {

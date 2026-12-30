@@ -403,7 +403,7 @@ internal class TacticalTankPlanner {
             chainableFrom = explodeMs
         } else {
             val actDelay = max(travelMs, obs.launchedBombActivationDelayMs.toInt())
-            val fuseMs = (obs.bombFuseMs.toInt() - 120).coerceAtLeast(350)
+            val fuseMs = (actDelay + obs.defaultLandingFuseMs.toInt() - 120).coerceAtLeast(350)
             explodeMs = (arriveMs + launchDelay + max(fuseMs, travelMs))
                 .coerceAtMost(BotHazardModel.MAX_HORIZON_MS - obs.flameWindowMs.toInt())
             chainableFrom = (arriveMs + launchDelay + actDelay).coerceAtMost(explodeMs)

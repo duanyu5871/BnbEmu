@@ -1629,13 +1629,14 @@ class BattleSimulation(
         val flightMs = estimateClientBombSlideMs(originRow, originCol, landingRow, landingCol)
             .coerceAtLeast(SimConfig.CLIENT_TICK_MS)
         val activationDelayMs = maxOf(flightMs, config.launchedBombActivationDelayMs.coerceAtLeast(0L))
+        val totalFuseMs = activationDelayMs + config.defaultLandingFuseMs.coerceAtLeast(0L)
         applyLaunchedBombTrajectory(
             b = b,
             originRow = originRow,
             originCol = originCol,
             landingRow = landingRow,
             landingCol = landingCol,
-            totalFuseMs = config.bombFuseMs,
+            totalFuseMs = totalFuseMs,
             flightDurationMs = flightMs,
             activationDelayMs = activationDelayMs,
             launchDirIndex = launchDir.dirIndex,
@@ -1937,8 +1938,8 @@ class BattleSimulation(
         landingRow: Int,
         landingCol: Int,
         power: Int = 1,
-        totalFuseMs: Long = config.bombFuseMs,
         activationDelayMs: Long = config.launchedBombActivationDelayMs,
+        totalFuseMs: Long = activationDelayMs.coerceAtLeast(0L) + config.defaultLandingFuseMs.coerceAtLeast(0L),
         pinFallbackMarginMs: Long = 0L,
         launchDirIndex: Int = -1,
     ): SimBomb? {

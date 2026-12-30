@@ -1673,6 +1673,7 @@ class BattleSession(
         }
         sim.syncClock(nowMs())
         val isServerBot = slotStates.getOrNull(slotId)?.actor is BattleActor.ServerBot
+        val activationDelayMs = config.sim.launchedBombActivationDelayMs.coerceAtLeast(0L)
         val registered = sim.registerLaunchedBomb(
             bombId = id,
             ownerSlotId = slotId,
@@ -1681,8 +1682,8 @@ class BattleSession(
             landingRow = landingRow,
             landingCol = landingCol,
             power = power,
-            totalFuseMs = config.sim.bombFuseMs,
-            activationDelayMs = config.sim.launchedBombActivationDelayMs,
+            totalFuseMs = activationDelayMs + config.sim.defaultLandingFuseMs.coerceAtLeast(0L),
+            activationDelayMs = activationDelayMs,
             pinFallbackMarginMs = if (isServerBot) 0L else LAUNCHED_BOMB_PIN_FALLBACK_MARGIN_MS,
             launchDirIndex = launchDirIndex,
         )

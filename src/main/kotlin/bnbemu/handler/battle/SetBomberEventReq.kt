@@ -23,11 +23,12 @@ import org.tinylog.kotlin.Logger
 //   · isSquareExplosion : 客户端 v6+36 保留栏 (sub_539A4B 的 E1(*(v6+36)))
 //   · bombFlags     : 低 4 位 = 威力; 0x80 / 0x40 / 0x20 是 sub_539A4B 按队列状态置位的特性位
 // 变长部分 (bombFlags & 0x20, 即发射型/坦克水泡, +5B → 16B):
-//   E1(landingGridX) E1(landingGridY) E1(launchDirection) E2(flightRange)
+//   E1(landingGridX) E1(landingGridY) E1(launchDirection) E2(moveDurationMs)
 //   · 前 3 个 E1 就是客户端 sub_54A3EA → sub_534C3D → sub_4598AB 写入水泡 +156/+168/+304 的
 //     格子落点与方向 (sub_459A0B 按 40px/格换算像素)。S→C op 139 必须把这 3B 原样补回,
 //     否则客户端会把 bombId 的字节当成落点, 水泡被画到屏幕外。
-//   · flightRange 只上报、客户端在 op 139 不读, 无需回显。
+//   · moveDurationMs 是客户端写死上报的落地激活倒计时（CA.exe:95665-95701 固定传 2000ms，
+//     与踢泡 op 107 末尾写死 1000ms 同构）；客户端在 op 139 不读, 无需回显。
 //
 // 服务端处理:
 //   1) 用落点格 (无扩展时退回发射格) 调用 BattleSession.addBomb 注册水泡 2.8s 倒计时;
@@ -46,10 +47,10 @@ import org.tinylog.kotlin.Logger
 //      · sub_534B18 的 state=1 分支正好调 sub_45976E(v7,-1) 设 +192=1、清 +292、sub_560693 占格,
 //        且不覆盖 bombId (a2 == -1 时不写 +0x90), 所以后续 state=0 仍可按同一 id 找到这颗泡。
 //      · 顺序上 op139 必须先到 (创建/匹配水泡), state=1 后到。但不能紧跟着发 —— 会截断发射动画,
-//        所以统一由 BattleSimulation 按 SimConfig.launchedBombActivationDelayMs (默认 500ms)
-//        在 onTick 推进 activateAtMs 到点后通过 onBombStateChanged(..., 1) 下发; **不改总引信**,
-//        2.8s 引信仍从收到 op106 起算。到点前若水泡已被提前引爆 (飞镖/钉子 BattleSession.onBombHit
-//        或 onTick 移除) 则水泡已离池, 自然不会再发激活包。
+//        所以统一由 BattleSimulation 按 SimConfig.launchedBombActivationDelayMs (默认 1800ms，
+//        对应官服名义 2000ms 在 400ms 主循环倒扣下的均值) 在 onTick 推进 activateAtMs 到点后通过
+//        onBombStateChanged(..., 1) 下发，随后再续 defaultLandingFuseMs (默认 2000ms) 引爆。到点前若水泡
+//        已被提前引爆 (飞镖/钉子 BattleSession.onBombHit 或 onTick 移除) 则水泡已离池, 自然不会再发激活包。
 // server = CGameSession::OnSetBomberEvent
 val SetBomberEventReq = PKTHandler { c ->
     if (readableBytes() < 11) {
@@ -73,7 +74,7 @@ val SetBomberEventReq = PKTHandler { c ->
     val landingGridX = if (hasLandingData) Decode1 else originGridX
     val landingGridY = if (hasLandingData) Decode1 else originGridY
     val launchDirection = if (hasLandingData) Decode1 else 0
-    val flightRange = if (hasLandingData) Decode2 else 0
+    val moveDurationMs = if (hasLandingData) Decode2 else 0
 
     // 防御式消费: 客户端未来追加字段时不影响下一包解析。
     if (readableBytes() > 0) skipBytes(readableBytes())
@@ -116,7 +117,7 @@ val SetBomberEventReq = PKTHandler { c ->
                 "flags=0x${bombFlags.toString(16)}"
         )
     } else if (debugMode) {
-        val launchSuffix = if (isLaunchedBomb) " dir=$launchDirection range=$flightRange" else ""
+        val launchSuffix = if (isLaunchedBomb) " dir=$launchDirection moveMs=$moveDurationMs" else ""
         Logger.debug(
             "[BattleAudit][op106->op139] +${battle.elapsedAuditMs()}ms slot=$slotId token=$bombToken " +
                 "bombId=$bombId origin=($originGridX,$originGridY) landing=($landingGridX,$landingGridY) " +

@@ -217,7 +217,7 @@ class BattleSessionLifecycleTest {
 
         // 写入仅替换当前副本的 sim，不影响原配置
         assertEquals(SimConfig.DEFAULT_BOMB_FUSE_MS, base.sim.bombFuseMs)
-        assertEquals(600L, base.sim.launchedBombActivationDelayMs)
+        assertEquals(SimConfig.DEFAULT_LAUNCHED_BOMB_ACTIVATION_DELAY_MS, base.sim.launchedBombActivationDelayMs)
         assertEquals(180_000L, base.sim.matchTimeoutMs)
         assertEquals(1_000L, base.sim.gameOverDelayMs)
         assertTrue(base.sim.enableDeathItemDrop)

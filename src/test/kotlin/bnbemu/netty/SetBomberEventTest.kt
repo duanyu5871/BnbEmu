@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  * 用户日志实测样本 (2026-11-14 坦克发射水泡, 16B body):
  *   A5 69 5A 96 CA 53 BD 50 5B 5A 7D 50 56 58 A2 B9
  *   → sessionId=0 slotId=0 bombToken=40 origin=(10,1) reserved=0 bombFlags=0x27
- *     landing=(10,12) launchDirection=2 flightRange=2000
+ *     landing=(10,12) launchDirection=2 moveDurationMs=2000
  * bombFlags 的 0x20 位要求 S→C op 139 补写 3B 落点扩展; 漏写会让客户端 sub_54A3EA
  * 把 bombId 的字节当成落点坐标, 水泡被画到屏幕外。
  *
@@ -43,7 +43,7 @@ class SetBomberEventTest {
     private val plainBombBody = "A5 69 5A 96 CA 53 BD 50 5B 5A 5B".toBA()
     private val launchedFlagWithoutExtension = "A5 69 5A 96 CA 53 BD 50 5B 5A 7D".toBA()
 
-    // 23:24 实测样本: token=60 origin=(1,10) landing=(8,10) dir=3 range=2000
+    // 23:24 实测样本: token=60 origin=(1,10) landing=(8,10) dir=3 moveDurationMs=2000
     private val tankBombBodyToken60 = "A5 69 5A 96 CA 53 A9 5B 50 5A 7D 52 50 59 A2 B9".toBA()
 
     // 解耦后首颗放泡由服务端分配 bombId = SimConfig.SERVER_BOMB_ID_FIRST (1000 = 0x03E8, Encode2 = A6 81)
@@ -303,7 +303,7 @@ class SetBomberEventTest {
                 Encode1(3)                 // landingGridX
                 Encode1(7)                 // landingGridY
                 Encode1(2)                 // launchDirection
-                Encode2(2000)              // flightRange
+                Encode2(2000)              // moveDurationMs
             }
             val rawBody = ByteArray(bodyBuf.readableBytes()).also { bodyBuf.readBytes(it) }
             with(SetBomberEventReq) { Unpooled.wrappedBuffer(rawBody).handle(cs) }
@@ -380,7 +380,7 @@ class SetBomberEventTest {
                 Encode1(1)                 // landingGridX
                 Encode1(4)                 // landingGridY
                 Encode1(1)                 // launchDirection (UP)
-                Encode2(2000)              // flightRange
+                Encode2(2000)              // moveDurationMs
             }
             val rawBody = ByteArray(bodyBuf.readableBytes()).also { bodyBuf.readBytes(it) }
             with(SetBomberEventReq) { Unpooled.wrappedBuffer(rawBody).handle(cs) }

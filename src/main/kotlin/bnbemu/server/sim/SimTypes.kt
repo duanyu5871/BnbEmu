@@ -85,7 +85,9 @@ data class SimConfig(
     val defaultLandingFuseMs: Long = 2_000L,
     /**
      * 发射型水泡（坦克炮泡）的「落地激活」延时（ms）：
-     * 飞行动画播完后切为已激活（`state=1`），并继续沿用总引信剩余时长。
+     * 客户端 `CA.exe` op 106 写死上报 `2000ms`，官服 `400ms` 主循环首跳倒扣后实际在 `1600~2000ms`
+     * 间激活（均值 `1800ms`）；射出后经 `maxOf(flightMs, launchedBombActivationDelayMs)` 切为已激活
+     * （`state=1`），随后再续对齐 tick 的 [defaultLandingFuseMs]（默认 `2000ms`）引爆（总均值 `3800ms`）。
      */
     val launchedBombActivationDelayMs: Long = DEFAULT_LAUNCHED_BOMB_ACTIVATION_DELAY_MS,
     /** 对局超时上限（ms，<= 0 表示不超时）。 */
@@ -147,7 +149,12 @@ data class SimConfig(
         const val DEFAULT_BOX_SLIDE_MS = 300L
         /** 缺少 `ObjectTable.bin` `Broken` 动作时的兜底破箱阻挡时长（12 帧 × 30ms = 360ms）。 */
         const val DEFAULT_BOX_BREAK_MS = 360L
-        const val DEFAULT_LAUNCHED_BOMB_ACTIVATION_DELAY_MS = 600L
+        /**
+         * 坦克发射泡落地激活倒计时（ms）。
+         * 客户端 CA.exe op 106 名义写死 2000ms，官服 400ms 主循环首跳倒扣后实际均值约 1800ms；
+         * 本模拟端采用 30ms 高频 tick 精确计费，故取 1800ms（续 defaultLandingFuseMs 2000ms → 总均值 3800ms）。
+         */
+        const val DEFAULT_LAUNCHED_BOMB_ACTIVATION_DELAY_MS = 1_800L
         const val DEFAULT_DEATH_DROP_PERCENT = BattleAttrCatalog.DEFAULT_DEATH_DROP_PERCENT
         const val CELL_PX = 40
         const val DEFAULT_BOARD_COLS = 15

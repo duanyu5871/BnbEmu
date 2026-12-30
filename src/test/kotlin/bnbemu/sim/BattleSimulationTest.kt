@@ -868,7 +868,7 @@ class BattleSimulationTest {
             }
         }
 
-        // 1) 未命中钉子的发射泡：飞行 500ms 触发 state=1 落地激活，总引信保持 2800ms
+        // 1) 未命中钉子的发射泡：飞行 500ms 触发 state=1 落地激活，随后再续 2000ms 引信（总计 2500ms）
         val normalBomb = sim.registerLaunchedBomb(
             bombId = 100,
             ownerSlotId = 0,
@@ -882,9 +882,9 @@ class BattleSimulationTest {
         assertEquals(1, normalBomb!!.gridRow)
         assertEquals(6, normalBomb.gridCol)
         assertTrue(normalBomb.isMoving)
-        assertEquals(2_300L, normalBomb.landingFuseMs)
-        // 飞行未结束前，危险图仍按落地+剩余引信=2800ms 计
-        assertEquals(2_800, sim.observationView(0).dangerAt(1, 6))
+        assertEquals(2_000L, normalBomb.landingFuseMs)
+        // 飞行未结束前，危险图仍按落地激活(500ms)+续命引信(2000ms)=2500ms 计
+        assertEquals(2_500, sim.observationView(0).dangerAt(1, 6))
 
         sim.advanceBombsAt(499L, sink)
         assertTrue(stateEvents.isEmpty(), "飞行未满 activationDelayMs 前不得触发 state=1")
@@ -894,10 +894,10 @@ class BattleSimulationTest {
         assertFalse(activated.isMoving)
         assertEquals(1, activated.state)
 
-        sim.advanceBombsAt(2_799L, sink)
-        assertNotNull(sim.findBombById(100), "总引信 2800ms 到点前不得提前引爆")
-        sim.advanceBombsAt(2_800L, sink)
-        assertEquals(listOf(100 to 1, 100 to 0), stateEvents, "总引信 2800ms 到点必须正常引爆")
+        sim.advanceBombsAt(2_499L, sink)
+        assertNotNull(sim.findBombById(100), "总引信 2500ms 到点前不得提前引爆")
+        sim.advanceBombsAt(2_500L, sink)
+        assertEquals(listOf(100 to 1, 100 to 0), stateEvents, "总引信 2500ms 到点必须正常引爆")
         assertEquals(null, sim.findBombById(100))
 
         // 2) 途中经过 (3,4) 钉子格的发射泡：截断到 (3,4) 且命中后只发 state=0（绝不发 state=1）
@@ -1981,14 +1981,15 @@ class BattleSimulationTest {
         assertFalse(landed.isMoving)
         assertTrue(landed.isUnactivated(landAtMs))
         assertFalse(stateChanges.any { it.first == firstBombId && it.second == 1 }, "未满激活延时前不得发 state=1")
-        assertEquals(launchAtMs + 2_800L, landed.expireAtMs, "坦克炮泡总引信应保持 2800ms")
+        val expectedExpireAtMs = activateAtMs + sim.config.defaultLandingFuseMs
+        assertEquals(expectedExpireAtMs, landed.expireAtMs, "坦克炮泡应按 activateAtMs + defaultLandingFuseMs 引爆")
 
-        // 达到 activateAtMs 后正式激活（state=1），总引信仍保持 2800ms（自发射起算）
+        // 达到 activateAtMs 后正式激活（state=1），总引信保持 activateAtMs + 2000ms
         sim.advanceBombsAt(activateAtMs, sink)
         assertFalse(sim.findBombById(firstBombId)!!.isUnactivated(activateAtMs))
         assertTrue(stateChanges.any { it.first == firstBombId && it.second == 1 })
-        assertEquals(launchAtMs + 2_800L, sim.findBombById(firstBombId)!!.expireAtMs, "坦克炮泡总引信应保持 2800ms")
-        sim.advanceBombsAt(launchAtMs + 2_800L, sink)
+        assertEquals(expectedExpireAtMs, sim.findBombById(firstBombId)!!.expireAtMs, "坦克炮泡激活后应剩余 defaultLandingFuseMs 引爆")
+        sim.advanceBombsAt(expectedExpireAtMs, sink)
         assertEquals(1, exploded.size)
         assertEquals(3, exploded[0].first)
         assertEquals(4, exploded[0].second)

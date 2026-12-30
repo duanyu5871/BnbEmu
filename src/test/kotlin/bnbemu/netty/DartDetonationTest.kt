@@ -85,7 +85,7 @@ class DartDetonationTest {
         landingX: Int,
         landingY: Int,
         launchDir: Int,
-        flightRange: Int,
+        moveDurationMs: Int,
     ): ByteArray {
         val buf = Unpooled.buffer()
         SendPacketBase(buf).apply {
@@ -99,7 +99,7 @@ class DartDetonationTest {
             Encode1(landingX)
             Encode1(landingY)
             Encode1(launchDir)
-            Encode2(flightRange)
+            Encode2(moveDurationMs)
         }
         return ByteArray(buf.readableBytes()).also { buf.readBytes(it) }
     }
@@ -214,7 +214,7 @@ class DartDetonationTest {
             landingX = 6,
             landingY = 10,
             launchDir = 2,
-            flightRange = 2000
+            moveDurationMs = 2000
         )
         with(SetBomberEventReq) { Unpooled.wrappedBuffer(op106Body).handle(cs) }
         val bombId = SimConfig.SERVER_BOMB_ID_FIRST
@@ -270,7 +270,7 @@ class DartDetonationTest {
             landingX = 6,
             landingY = 10,
             launchDir = 2,
-            flightRange = 2000
+            moveDurationMs = 2000
         )
         with(SetBomberEventReq) { Unpooled.wrappedBuffer(op106Body).handle(cs) }
         val bombId = SimConfig.SERVER_BOMB_ID_FIRST
