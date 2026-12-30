@@ -304,7 +304,7 @@ class BombMoveTest {
     }
 
     @Test
-    fun testMovingBombChainDetonationSendsState1BeforeState0() {
+    fun testMovingBombSkipsChainDetonationUntilActivated() {
         val cs = ClientSocket()
         val ch = EmbeddedChannel(cs)
         try {
@@ -317,16 +317,30 @@ class BombMoveTest {
             assertTrue(activeBattle.onBombMove(0, 6, 51, 2, 2, 2, 4, 1000))
             ch.outboundMessages().clear()
 
-            // id=50 引爆，连锁波及仍在滑行期 (isMoving=true) 的 id=51
+            // id=50 引爆时，仍在滑行/未激活期 (isMoving=true) 的 id=51 不可被连锁引爆（对齐 CA.exe sub_563689）
             assertTrue(activeBattle.onBombHit(targetObjectId = 50, gridX = 2, gridY = 3, delayMs = 0))
 
             assertNull(activeBattle.getBomb(50))
-            assertNull(activeBattle.getBomb(51))
+            val moving51 = activeBattle.getBomb(51)
+            assertNotNull(moving51, "未激活的踢/抛水泡在滑行倒计时结束前不得被服务端连锁引爆")
+            assertTrue(moving51!!.isMoving)
             val sentHex = ch.outboundMessages().toList().map { encodePacket(it as PKT).toHexString() }
-            val idxState1 = sentHex.indexOf(encodePacket(SetBombState(51, state = 1)).toHexString())
-            val idxState0 = sentHex.indexOf(encodePacket(SetBombState(51, state = 0)).toHexString())
-            assertTrue(idxState1 >= 0, "滑行中被连锁引爆必须补发 state=1 激活: $sentHex")
-            assertTrue(idxState0 > idxState1, "state=1 必须先于 state=0 下发: $sentHex")
+            assertFalse(
+                sentHex.contains(encodePacket(SetBombState(51, state = 0)).toHexString()),
+                "未激活踢泡不得因连锁收到 state=0: $sentHex"
+            )
+
+            // 推进 1000ms 完成落地激活（state=1）后，再由相邻泡 id=52 引爆即可正常连锁
+            ch.outboundMessages().clear()
+            val tAct = activeBattle.sim.nowMs + 1000L
+            activeBattle.sim.advanceBombsAt(tAct)
+            val activated51 = activeBattle.getBomb(51)
+            assertNotNull(activated51)
+            assertFalse(activated51!!.isMoving)
+
+            activeBattle.addBomb(slotId = 0, gridX = 2, gridY = 3, bombId = 52, broadcastInitialState = false)
+            assertTrue(activeBattle.onBombHit(targetObjectId = 52, gridX = 2, gridY = 3, delayMs = 0))
+            assertNull(activeBattle.getBomb(51), "落地激活后的踢泡应可被正常连锁引爆")
         } finally {
             ch.finish()
         }

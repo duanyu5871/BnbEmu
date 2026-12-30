@@ -489,13 +489,14 @@ internal class BotHazardModel {
                                 isRemote -> REMOTE_ASSUMED_MS.toInt()
                                 else -> obs.bombLandingFuseMsAt(i).toInt()
                             }
-                            val latchStepOffset = if (isCounterfactualTarget) 33 else 0
+                            // 反事实踢泡按 30ms 仿真步长锁存（不可用 33ms 乐观推迟引爆时刻，否则会误跨邻格残火重叠窗）
+                            val latchStepOffset = if (isCounterfactualTarget) 30 else 0
                             effectiveRem = (dwellRem + latchStepOffset + travel + landFuse).coerceIn(0, MAX_HORIZON_MS)
-                            chainableFrom = dwellRem
+                            chainableFrom = (dwellRem + latchStepOffset + travel).coerceIn(0, MAX_HORIZON_MS)
                         }
                     }
                 } else if (isMoving || unactivatedRem > 0) {
-                    // 态 D：飞行中或刚落地尚未激活（< activateAtMs）的水泡——残火不得将其 effectiveRem 归零
+                    // 态 D：飞行/滑行中或刚落地尚未激活（< activateAtMs）的水泡——未激活前免连锁，残火不得将其归零
                     val baseRem = if (isMoving) {
                         rawRem + if (isPinTile[originCell]) 0L else obs.bombLandingFuseMsAt(i)
                     } else if (isRemote) {
@@ -504,7 +505,8 @@ internal class BotHazardModel {
                         rawRem
                     }
                     effectiveRem = baseRem.coerceIn(0L, MAX_HORIZON_MS.toLong()).toInt()
-                    chainableFrom = unactivatedRem
+                    val moveRem = if (isMoving) rawRem.coerceIn(0L, MAX_HORIZON_MS.toLong()).toInt() else 0
+                    chainableFrom = max(unactivatedRem, moveRem)
                 } else {
                     // 态 A：常规静止已激活水泡
                     effectiveRem = when {

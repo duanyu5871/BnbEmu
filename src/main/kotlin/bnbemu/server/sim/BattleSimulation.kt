@@ -545,8 +545,8 @@ class BattleSimulation(
                 val hitIdx = bombIndexAtCell[cell]
                 if (hitIdx < 0) break
                 val hitBomb = bombPool[hitIdx]
-                if (hitBomb.pendingLaunchAtMs > 0L || hitBomb.isUnactivated(nowMs)) {
-                    // 驻留期或未激活期（滑行中 / 落地后等待激活）的发射型水泡不可被连锁引爆
+                if (hitBomb.isMoving || hitBomb.pendingLaunchAtMs > 0L || hitBomb.isUnactivated(nowMs)) {
+                    // 滑行中（踢/抛未激活）、驻留期或未激活期（落地后等待激活）的水泡均不可被连锁引爆
                     // （对齐原版 CA.exe sub_563689 仅收集 +192 != 0 的已激活水泡）；
                     // 若同格碰巧叠有其他已激活水泡，仍按线性扫描将其引爆。
                     val row = cell / width
@@ -555,7 +555,7 @@ class BattleSimulation(
                     while (idx < activeBombCount && tail < chainIds.size) {
                         val b = bombPool[idx]
                         if (b.active && b.gridRow == row && b.gridCol == col &&
-                            b.pendingLaunchAtMs <= 0L && !b.isUnactivated(nowMs)
+                            !b.isMoving && b.pendingLaunchAtMs <= 0L && !b.isUnactivated(nowMs)
                         ) {
                             tail = enqueueBombForDetonation(idx, tail, sink)
                         } else {

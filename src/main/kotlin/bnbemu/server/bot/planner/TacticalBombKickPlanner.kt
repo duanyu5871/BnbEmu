@@ -483,6 +483,8 @@ internal class TacticalBombKickPlanner {
         clearOutput()
         if (!obs.selfCanKick || obs.selfIsRiding || obs.selfIsTrapped || obs.selfIsSpringJumping) return false
         if (obs.selfRideAnimLockRemainingMs > 0L) return false
+        // 已锁存待踢水泡时不得再次规划紧急踢泡，否则会把已锁存泡误算成新踢并触发 RailMotionController 原地罚站
+        if (obs.selfPendingKickBombId >= 0) return false
         val rows = hazard.rows
         val cols = hazard.cols
         val cellCount = hazard.cellCount
@@ -3332,7 +3334,7 @@ internal class TacticalBombKickPlanner {
         private const val MAX_ACTIVE_KICK_APPROACH_STEPS = 4
         private const val MAX_COMBO_APPROACH_STEPS = 4
         private const val MAX_DODGE_VERIFY_TICKS = 26
-        private const val KICK_TOUCH_STEP_MS = 33
+        private const val KICK_TOUCH_STEP_MS = 30
 
         internal const val MIN_ACTIVE_KICK_SCORE = 320
         internal const val HIGH_PRIORITY_KICK_SCORE = 1_350
