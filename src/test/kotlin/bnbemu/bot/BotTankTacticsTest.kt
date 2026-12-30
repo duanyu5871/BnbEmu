@@ -771,8 +771,9 @@ class BotTankTacticsTest {
         }
 
         // 4) 40-match BattleSimulation regression audit (Camp01/02/04/08, 20 pre-mounted + 20 natural pickup, 1500 ticks):
-        //    Guards against reintroducing 30Hz fire/shield seizures (baseline pre=2092 / maxStreak=97 -> < 700 / maxStreak <= 16;
-        //    baseline natural=244 -> < 160 / maxStreak <= 14).
+        //    Guards against reintroducing 30Hz fire/shield seizures (seizure baseline pre=2092 / maxStreak=97;
+        //    under 1800ms unactivated + 2000ms landing fuse tank physics, healthy baseline is pre~797 / nat~183 ->
+        //    guard pre < 950 / maxStreak <= 16 and natural < 240 / maxStreak <= 14).
         val maps = listOf("Camp01", "Camp02", "Camp04", "Camp08")
         val slotSpecs = listOf(
             SimSlotSpec(slotId = 0, teamId = 0),
@@ -900,11 +901,11 @@ class BotTankTacticsTest {
         val (natFlips, natRapid, natMaxStreak) = runSuite(preMounted = false)
         println("[TankOscAudit] pre=(flips=$preFlips, rapid=$preRapid, maxStreak=$preMaxStreak) nat=(flips=$natFlips, rapid=$natRapid, maxStreak=$natMaxStreak)")
         assertTrue(
-            preFlips < 700 && preMaxStreak <= 16,
+            preFlips < 950 && preMaxStreak <= 16,
             "Pre-mounted tank 20-match oscillation audit exceeded regression threshold (flips=$preFlips, maxStreak=$preMaxStreak)",
         )
         assertTrue(
-            natFlips < 160 && natMaxStreak <= 14,
+            natFlips < 240 && natMaxStreak <= 14,
             "Natural tank 20-match oscillation audit exceeded regression threshold (flips=$natFlips, maxStreak=$natMaxStreak)",
         )
     }

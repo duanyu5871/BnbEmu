@@ -2070,6 +2070,29 @@ class BattleSimulationTest {
         val fallbackBomb = sim.findBombById(blockedBombId)!!
         assertFalse(fallbackBomb.isMoving)
         assertFalse(fallbackBomb.isSpecial)
+
+        // 6) 坦克直接站在固定钉子格 (1, 4) 上朝空旷方向发射：按紧邻阻挡套路直接原地落泡并当帧瞬爆（无 90ms 驻留延迟）
+        sim.advanceBombsAt(sim.nowMs + 3_500L, sink)
+        sim.slots[0].posX = 160
+        sim.slots[0].posY = 79 // (1, 4) 固定钉子格，右侧 (1, 5)..(1, 7) 通畅
+        sim.slots[0].gridRow = 1
+        sim.slots[0].gridCol = 4
+        launched.clear()
+        placed.clear()
+        exploded.clear()
+        val fireNowMs = sim.nowMs
+        val onPinBombId = sim.tryLaunchTankBomb(0, BotMoveDirection.RIGHT, sink)
+        assertTrue(onPinBombId >= 0)
+        assertTrue(launched.isEmpty(), "钉子格直接发射不得走延迟发射路径")
+        assertEquals(listOf(1 to 4), placed, "钉子格直接发射应按紧邻阻挡套路退回原地落泡")
+        val onPinBomb = sim.findBombById(onPinBombId)!!
+        assertFalse(onPinBomb.isMoving)
+        assertFalse(onPinBomb.isSpecial)
+        assertEquals(0L, onPinBomb.pendingLaunchAtMs, "钉子格直接发射不得有 90ms 驻留延迟")
+        assertEquals(fireNowMs, onPinBomb.expireAtMs, "钉子格直接发射应在当帧立即引爆")
+        sim.advanceBombsAt(fireNowMs, sink)
+        assertEquals(1, exploded.size)
+        assertEquals(1 to 4, exploded[0].first to exploded[0].second)
     }
 
     @Test

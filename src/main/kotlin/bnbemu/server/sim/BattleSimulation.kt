@@ -1538,7 +1538,7 @@ class BattleSimulation(
 
     /**
      * 坦克骑乘状态下沿指定方向发射水泡（对齐 CA.exe 坦克炮泡 `bombFlags & 0x20` 与 `sub_53A6E4` 队列延时）：
-     * - 若前方紧邻阻挡（飞行距离 0 格），立即退回炮口格原地落泡；
+     * - 若发射格本身为固定钉子格或前方紧邻阻挡（飞行距离 0 格），立即退回炮口格原地落泡（钉子格当帧瞬爆，无 90ms 驻留）；
      * - 否则先在炮口格 `(originRow, originCol)` 生成静止水泡驻留 [SimConfig.bombKickDelayMs]，
      *   到期时在 [launchPendingTankBomb] 按实时盘面重算落点、结算钉子截断与引信，并触发 [BattleEventSink.onBombLaunched]。
      */
@@ -1562,12 +1562,17 @@ class BattleSimulation(
         }
         val originRow = s.gridRow
         val originCol = s.gridCol
-        val farPacked = traceBombSlideEnd(originRow, originCol, effDir)
+        val originOnPinTile = board.isPinTileAt(originRow, originCol)
+        val farPacked = if (originOnPinTile) {
+            (originRow shl 16) or (originCol and 0xFFFF)
+        } else {
+            traceBombSlideEnd(originRow, originCol, effDir)
+        }
         val farRow = farPacked ushr 16
         val farCol = farPacked and 0xFFFF
-        if (farRow == originRow && farCol == originCol) {
+        if (originOnPinTile || (farRow == originRow && farCol == originCol)) {
             val bombId = placeBotBomb(slotId, originRow, originCol, s.stats.effectiveBombPower, sink)
-            if (bombId >= 0 && board.isPinPillarAhead(originRow, originCol, effDir.dirIndex)) {
+            if (bombId >= 0 && !originOnPinTile && board.isPinPillarAhead(originRow, originCol, effDir.dirIndex)) {
                 findBombById(bombId)?.let { b ->
                     b.expireAtMs = nowMs
                     b.detonatesOnPinPillar = true

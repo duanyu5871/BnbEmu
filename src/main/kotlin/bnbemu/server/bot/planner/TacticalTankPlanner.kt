@@ -369,7 +369,7 @@ internal class TacticalTankPlanner {
         val aimDir = BotHazardModel.DIR_ENUMS[aimDirIdx]
 
         hazard.resolveSlideAt(slideScratch, sr, sc, aimDir, arriveMs, excludeSlotId = selfSlotId)
-        val isRemote = slideScratch.farRow != sr || slideScratch.farCol != sc
+        val isRemote = !hazard.isPinTile[standCell] && (slideScratch.farRow != sr || slideScratch.farCol != sc)
         if (!isRemote) {
             // 模态二：0 格退化原地落泡（贴柱朝钉柱带钉面开火会当帧原地瞬爆，不得按 2.8s 普通泡评估）
             if (!obs.tileKindAt(sr, sc).walkable ||
@@ -654,7 +654,7 @@ internal class TacticalTankPlanner {
         for (qIdx in 0 until standCnt) {
             val cell = navigator.standQueue[qIdx]
             val dist = navigator.standDist[cell]
-            if (dist <= 0 || hazard.isCellUnsafeEver(cell) || hazard.bombAtCell[cell] >= 0) continue
+            if (dist <= 0 || hazard.isPinTile[cell] || hazard.isCellUnsafeEver(cell) || hazard.bombAtCell[cell] >= 0) continue
             val r = cell / cols
             val c = cell % cols
             var occupiedByAlly = false
