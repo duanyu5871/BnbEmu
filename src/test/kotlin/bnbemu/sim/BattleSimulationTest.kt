@@ -1820,7 +1820,7 @@ class BattleSimulationTest {
         assertEquals(1, kickedEvents.size, "应触发一次 onBombKicked 回调")
         assertEquals(listOf(0, bombId, 3, 2, 3, 4, BotMoveDirection.RIGHT.dirIndex), kickedEvents[0].subList(0, 7))
         val slideMs = kickedEvents[0][7].toLong()
-        assertTrue(slideMs > 0L)
+        assertEquals(SimConfig.DEFAULT_BOMB_KICK_MOVE_DURATION_MS, slideMs, "常规踢泡应对齐客户端 op107 的 1000ms 落地激活倒计时")
         assertFalse(sim.hasActiveBombAt(3, 2), "原格水泡应已移走")
         assertTrue(sim.hasActiveBombAt(3, 4), "目标格 (3,4) 应登记该水泡")
         val movingBomb = sim.findBombById(bombId)!!
@@ -2953,11 +2953,12 @@ class BattleSimulationTest {
             val nonHitSlideMs = BattleSimulation.estimateClientBombSlideMs(
                 backBombRow, backBombCol, backFrontRow, backFrontCol,
             )
-            sim.advanceBombsAt(nonHitNow + nonHitSlideMs)
-            assertNotNull(sim.findBombById(backBomb.id), "mask=$mask 撞到无钉面落地瞬间不得爆炸")
-            sim.advanceBombsAt(nonHitNow + nonHitSlideMs + 1_999L)
+            val nonHitMoveMs = maxOf(sim.config.bombKickMoveDurationMs, nonHitSlideMs)
+            sim.advanceBombsAt(nonHitNow + nonHitMoveMs)
+            assertNotNull(sim.findBombById(backBomb.id), "mask=$mask 撞到无钉面落地激活瞬间不得爆炸")
+            sim.advanceBombsAt(nonHitNow + nonHitMoveMs + 1_999L)
             assertNotNull(sim.findBombById(backBomb.id), "mask=$mask 撞到无钉面不得瞬间爆炸，需续命 2s")
-            sim.advanceBombsAt(nonHitNow + nonHitSlideMs + 2_000L)
+            sim.advanceBombsAt(nonHitNow + nonHitMoveMs + 2_000L)
             assertNull(sim.findBombById(backBomb.id))
         }
 

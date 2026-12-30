@@ -84,6 +84,9 @@ interface BattleObservationView {
     /** 踢泡与坦克炮泡共享的起手驻留延时（ms）。 */
     val bombKickDelayMs: Long get() = SimConfig.DEFAULT_BOMB_KICK_DELAY_MS
 
+    /** 常规踢泡（未撞钉子/钉柱）的落地激活倒计时（ms，对齐客户端 op 107 的 1000ms）。 */
+    val bombKickMoveDurationMs: Long get() = SimConfig.DEFAULT_BOMB_KICK_MOVE_DURATION_MS
+
     /** 飞/踢水泡落地后的默认续命引信（ms）。 */
     val defaultLandingFuseMs: Long get() = 2_000L
 

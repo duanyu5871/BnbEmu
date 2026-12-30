@@ -479,7 +479,11 @@ internal class BotHazardModel {
                             origBlockCell = originCell
                             origBlockEnd = if (isCounterfactualTarget) dwellRem else (dwellRem - 33).coerceAtLeast(0)
                             landBlockStart = origBlockEnd
-                            val travel = slideScratch.travelMs.toInt()
+                            val travel = if (slideScratch.hitPin) {
+                                slideScratch.travelMs.toInt()
+                            } else {
+                                maxOf(obs.bombKickMoveDurationMs.toInt(), slideScratch.travelMs.toInt())
+                            }
                             val landFuse = when {
                                 slideScratch.hitPin -> 0
                                 isRemote -> REMOTE_ASSUMED_MS.toInt()

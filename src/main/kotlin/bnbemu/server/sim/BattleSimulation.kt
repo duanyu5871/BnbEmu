@@ -1826,12 +1826,17 @@ class BattleSimulation(
             hitPinPillar = board.isPinPillarAhead(farRow, farCol, dir.dirIndex)
         }
 
+        val moveDurationMs = if (hitGroundPin || hitPinPillar) {
+            slideMs
+        } else {
+            maxOf(config.bombKickMoveDurationMs, slideMs)
+        }
         val bombId = b.id
         if (!moveBomb(
                 bombId = bombId,
                 toRow = simToRow,
                 toCol = simToCol,
-                moveDurationMs = slideMs,
+                moveDurationMs = moveDurationMs,
                 nowMs = nowMs,
                 landingFuseMsOverride = if (hitGroundPin || hitPinPillar) 0L else -1L,
                 detonatesOnPinPillar = hitPinPillar,
@@ -1847,7 +1852,7 @@ class BattleSimulation(
             toRow = farRow,
             toCol = farCol,
             dirIndex = dir.dirIndex,
-            moveDurationMs = slideMs,
+            moveDurationMs = moveDurationMs,
         )
         return bombId
     }
@@ -2652,6 +2657,7 @@ class BattleSimulation(
         override val flameWindowMs: Long get() = this@BattleSimulation.board.flameWindowMs
         override val boxPushHoldMs: Long get() = this@BattleSimulation.config.boxPushHoldMs
         override val bombKickDelayMs: Long get() = this@BattleSimulation.config.bombKickDelayMs
+        override val bombKickMoveDurationMs: Long get() = this@BattleSimulation.config.bombKickMoveDurationMs
         override val defaultLandingFuseMs: Long get() = this@BattleSimulation.config.defaultLandingFuseMs
         override val launchedBombActivationDelayMs: Long get() = this@BattleSimulation.config.launchedBombActivationDelayMs
 

@@ -1107,7 +1107,8 @@ internal class TacticalBombKickPlanner {
                     val frontExplodeMs = if (hitPin) {
                         (kickReleaseMs + KICK_TOUCH_STEP_MS + slideMs).coerceAtMost(BotHazardModel.MAX_HORIZON_MS)
                     } else {
-                        (kickReleaseMs + KICK_TOUCH_STEP_MS + slideMs + obs.defaultLandingFuseMs.toInt())
+                        val kickMoveMs = maxOf(obs.bombKickMoveDurationMs.toInt(), slideMs)
+                        (kickReleaseMs + KICK_TOUCH_STEP_MS + kickMoveMs + obs.defaultLandingFuseMs.toInt())
                             .coerceAtMost(BotHazardModel.MAX_HORIZON_MS - obs.flameWindowMs.toInt())
                     }
 

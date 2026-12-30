@@ -67,6 +67,11 @@ data class SimConfig(
     val boxPushHoldMs: Long = DEFAULT_BOX_PUSH_HOLD_MS,
     /** 踢泡与坦克发泡共享的起手队列延时（ms，模拟 CA.exe `sub_53A6E4` 200ms 刷包队列延时）。 */
     val bombKickDelayMs: Long = DEFAULT_BOMB_KICK_DELAY_MS,
+    /**
+     * 常规踢泡（未撞地面钉子/钉柱）从踢出到落地激活（`state=1`）的移动倒计时（ms）。
+     * 对齐客户端 `CA.exe sub_54CCBC` 上报 C→S op 107 时写死的 `1000ms`；命中钉子/钉柱时仍按实际像素滑行耗时截断引爆。
+     */
+    val bombKickMoveDurationMs: Long = DEFAULT_BOMB_KICK_MOVE_DURATION_MS,
     /** 可移动箱子单格滑行动画时长（ms，对齐 CA.exe `CGOTileMovableBox::Update` `sub_4770DE` 4px/帧 × 10 帧 = 300ms）。 */
     val boxSlideMs: Long = DEFAULT_BOX_SLIDE_MS,
     /**
@@ -100,6 +105,7 @@ data class SimConfig(
 ) {
     init {
         require(bombKickDelayMs > 0L) { "bombKickDelayMs must be > 0, got $bombKickDelayMs" }
+        require(bombKickMoveDurationMs >= 0L) { "bombKickMoveDurationMs must be >= 0, got $bombKickMoveDurationMs" }
     }
 
     companion object {
@@ -136,6 +142,8 @@ data class SimConfig(
         const val DEFAULT_BOX_PUSH_HOLD_MS = 180L
         /** 踢泡与坦克发泡共享的起手队列延时（3 帧 × 30ms = 90ms，短于推箱 180ms）。 */
         const val DEFAULT_BOMB_KICK_DELAY_MS = 90L
+        /** 常规踢泡（未撞钉子/钉柱）的落地激活倒计时（ms，对齐客户端 CA.exe sub_54CCBC op 107 写死的 1000ms）。 */
+        const val DEFAULT_BOMB_KICK_MOVE_DURATION_MS = 1_000L
         const val DEFAULT_BOX_SLIDE_MS = 300L
         /** 缺少 `ObjectTable.bin` `Broken` 动作时的兜底破箱阻挡时长（12 帧 × 30ms = 360ms）。 */
         const val DEFAULT_BOX_BREAK_MS = 360L

@@ -302,11 +302,12 @@ class BotKickSafetyAndFoundationTest {
 
         val hazard = BotHazardModel()
         assertTrue(hazard.build(sim.observationView(0)))
-        // Muzzle cell (2,1) is physically blocked only during [0, 90), and landing cell (2,10) explodes at ~2890ms (NOT chained at 40ms!)
+        // Muzzle cell (2,1) is physically blocked only during [0, 90), and landing cell (2,10) explodes at 90 + bombFuseMs (NOT chained at 40ms!)
         assertTrue(hazard.hasActiveBombAt(2, 1, 30))
         assertFalse(hazard.hasActiveBombAt(2, 1, 100))
         val landCell = 2 * 11 + 10
-        assertEquals(2_890, hazard.firstCellUnsafeMs(landCell, 0), "90ms muzzle dwell bomb must be immune to 40ms chain explosion")
+        val expectedFuseMs = sim.config.bombFuseMs.toInt()
+        assertEquals(90 + expectedFuseMs, hazard.firstCellUnsafeMs(landCell, 0), "90ms muzzle dwell bomb must be immune to 40ms chain explosion")
 
         // 2) Advance to 90ms so tank bomb launches to (2,10) with activateAtMs = 90 + 600 = 690ms;
         //    Ignite active residual flame right on (2,10) at nowMs = 90ms, and place a 200ms bomb at (1,10)!
@@ -316,10 +317,10 @@ class BotKickSafetyAndFoundationTest {
         sim.registerBomb(bombId = 4002, ownerSlotId = 1, row = 1, col = 10, power = 2, fuseMs = 200L)
 
         assertTrue(hazard.build(sim.observationView(0)))
-        // At t = 90ms, remaining activate window is 600ms, remaining total fuse is 2800ms.
+        // At t = 90ms, remaining activate window is 600ms, remaining total fuse is bombFuseMs.
         // Neither residual flame nor the +200ms wave (< 600ms) may zero or prematurely chain the unactivated bomb at (2,10)!
         val launchedIdx = (0 until hazard.bombCount).first { hazard.bombId[it] == tankBombId }
-        assertEquals(2_800, hazard.bombExplodeMs[launchedIdx], "Unactivated launched bomb must ignore residual flame and <activateAtMs chain")
+        assertEquals(expectedFuseMs, hazard.bombExplodeMs[launchedIdx], "Unactivated launched bomb must ignore residual flame and <activateAtMs chain")
 
         // 3) Remove early 200ms bomb 4002, then place bomb 4003 exploding AFTER activateAtMs (+800ms >= 600ms) on flame-free cell (0,10) (power=2):
         //    it MUST chain-detonate the landed bomb at (2,10)!
